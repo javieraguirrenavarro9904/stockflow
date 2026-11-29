@@ -28,7 +28,7 @@ app.use(cors({
 }));
 app.use(express.json());
 
-type SessionUser = { id: string; name: string; email: string; role: 'admin' | 'employee' };
+type SessionUser = { id: string; name: string; email: string; role: 'admin' | 'employee'; theme: 'light' | 'dark' };
 const employeePanelConfigKey = 'employee_panel_config';
 const employeePanelConfigSchema = z.object({
   sections: z.object({
@@ -119,7 +119,7 @@ const requireAuth: RequestHandler = (req, res, next) => {
   const token = req.headers.authorization?.match(/^Bearer ([A-Fa-f0-9]{64})$/)?.[1];
   if (!token) return res.status(401).json({ error: 'Inicia sesión para continuar' });
   void pool.query(`
-    SELECT u.id, u.name, u.email, u.role
+    SELECT u.id, u.name, u.email, u.role, u.theme
     FROM user_sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.active
   `, [tokenDigest(token)]).then((result) => {
@@ -157,7 +157,7 @@ app.post('/api/auth/login', async (req, res, next) => {
     return res.status(429).json({ error: 'Demasiados intentos. Prueba de nuevo en unos minutos.' });
   try {
     const result = await pool.query(
-      'SELECT id, name, email, role, password_hash FROM users WHERE lower(email) = lower($1) AND active',
+      'SELECT id, name, email, role, theme, password_hash FROM users WHERE lower(email) = lower($1) AND active',
       [parsed.data.email]
     );
     const account = result.rows[0];
@@ -179,7 +179,7 @@ app.post('/api/auth/login', async (req, res, next) => {
       'INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)',
       [user.id, tokenDigest(token), expiresAt]
     );
-    res.json({ token, expiresAt, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+    res.json({ token, expiresAt, user: { id: user.id, name: user.name, email: user.email, role: user.role, theme: user.theme } });
   } catch (error) {
     next(error);
   }
@@ -212,7 +212,7 @@ app.post('/api/auth/register', async (req, res, next) => {
     const user = await client.query(`
       INSERT INTO users (name, email, password_hash, role)
       VALUES ($1, lower($2), $3, 'employee')
-      RETURNING id, name, email, role
+      RETURNING id, name, email, role, theme
     `, [parsed.data.name, parsed.data.email, await hashPassword(parsed.data.password)]);
     const token = randomBytes(32).toString('hex');
     const expiresAt = new Date(now + sessionDurationMs);
@@ -234,6 +234,22 @@ app.post('/api/auth/register', async (req, res, next) => {
 
 app.get('/api/auth/me', requireAuth, (_req, res) => {
   res.json(res.locals.authUser);
+});
+
+app.put('/api/auth/theme', requireAuth, async (req, res, next) => {
+  const parsed = z.object({ theme: z.enum(['light', 'dark']) }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Tema no válido' });
+  const user = res.locals.authUser as SessionUser;
+  try {
+    const result = await pool.query(
+      'UPDATE users SET theme = $1 WHERE id = $2 RETURNING theme',
+      [parsed.data.theme, user.id]
+    );
+    if (!result.rowCount) return res.status(404).json({ error: 'Cuenta no encontrada' });
+    res.json(result.rows[0]);
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.post('/api/auth/logout', requireAuth, async (req, res, next) => {
@@ -484,7 +500,7 @@ app.put('/api/admin/employee-panel-config', requireAdmin, async (req, res, next)
 app.get('/api/users', requireAdmin, async (_req, res, next) => {
   try {
     const result = await pool.query(
-      'SELECT id, name, email, role, active, created_at FROM users ORDER BY role, name'
+      'SELECT id, name, email, role, theme, active, created_at FROM users ORDER BY role, name'
     );
     res.json(result.rows);
   } catch (error) {
@@ -504,7 +520,7 @@ app.post('/api/users', requireAdmin, async (req, res, next) => {
     const result = await pool.query(
       `INSERT INTO users (name, email, password_hash, role)
        VALUES ($1, lower($2), $3, $4)
-       RETURNING id, name, email, role, active, created_at`,
+       RETURNING id, name, email, role, theme, active, created_at`,
       [parsed.data.name, parsed.data.email, await hashPassword(parsed.data.password), parsed.data.role]
     );
     res.status(201).json(result.rows[0]);
@@ -1010,11 +1026,12 @@ const rackLayoutSchema = z.object({
   map_y: z.coerce.number().min(0).max(30000),
   map_width: z.coerce.number().min(160).max(2000),
   map_height: z.coerce.number().min(130).max(1200),
+  is_floor_storage: z.boolean().default(false),
   binsPerLevel: z.coerce.number().int().min(1).max(12),
   depthSlots: z.coerce.number().int().min(1).max(12).default(1),
   levelHeights: z.array(z.coerce.number().min(minRackLevelSpacingCm).max(1000)).min(1).max(12)
 }).superRefine((rack, ctx) => {
-  if (!rack.id && rack.map_width < 220)
+  if (!rack.is_floor_storage && !rack.id && rack.map_width < 220)
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['map_width'], message: 'El ancho mínimo de una estantería nueva es 220 cm' });
   if (calculateRackHeightCm(rack.levelHeights) > maxRackHeightCm)
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['levelHeights'], message: 'La altura total de una estantería no puede superar 1200 cm (12 m)' });
@@ -1075,7 +1092,7 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
     return res.status(400).json({ error: 'Hay identificadores de pared o puerta duplicados' });
   const rackCodes = layout.racks.map((rack) => rack.code.toUpperCase());
   if (new Set(rackCodes).size !== rackCodes.length)
-    return res.status(400).json({ error: 'Cada estantería del almacén debe tener un código distinto' });
+    return res.status(400).json({ error: 'Cada estantería o zona de suelo debe tener un código distinto' });
   if (layout.racks.some((rack) => rack.levelHeights.length * rack.binsPerLevel * rack.depthSlots > 100))
     return res.status(400).json({ error: 'Una estantería no puede superar 100 ubicaciones' });
   if (layout.racks.some((rack) =>
@@ -1144,7 +1161,7 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
           WHERE r.id = ANY($1::uuid[]) AND (sb.quantity > 0 OR sb.reserved_quantity > 0)
         `, [layout.deleteRackIds]);
         if (occupied.rowCount)
-          throw Object.assign(new Error(`Vacía el stock y las reservas antes de eliminar estas estanterías: ${occupied.rows.map((row) => row.code).join(', ')}`), { status: 409 });
+          throw Object.assign(new Error(`Vacía el stock y las reservas antes de eliminar estas ubicaciones: ${occupied.rows.map((row) => row.code).join(', ')}`), { status: 409 });
 
         const pendingLoans = await client.query(`
           SELECT DISTINCT r.code
@@ -1155,7 +1172,7 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
           WHERE r.id = ANY($1::uuid[]) AND loan.returned_quantity < loan.quantity
         `, [layout.deleteRackIds]);
         if (pendingLoans.rowCount)
-          throw Object.assign(new Error(`Devuelve los artículos En uso antes de eliminar estas estanterías: ${pendingLoans.rows.map((row) => row.code).join(', ')}`), { status: 409 });
+          throw Object.assign(new Error(`Devuelve los artículos En uso antes de eliminar estas ubicaciones: ${pendingLoans.rows.map((row) => row.code).join(', ')}`), { status: 409 });
 
         const affectedMovements = await client.query<{ movement_id: string }>(`
           SELECT DISTINCT movement_id FROM movement_lines
@@ -1236,7 +1253,7 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
       let rackId: string;
       if (rack.id) {
         const current = await client.query(`
-          SELECT r.id, r.depth_slots,
+          SELECT r.id, r.depth_slots, r.is_floor_storage,
                  (SELECT count(*)::int FROM rack_levels WHERE rack_id = r.id AND level_number > 0) AS level_count,
                  COALESCE((SELECT max(bin_count) FROM (
                    SELECT count(*)::int AS bin_count FROM rack_levels rl
@@ -1247,7 +1264,9 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
           WHERE r.id = $1 AND z.warehouse_id = $2 FOR UPDATE OF r
         `, [rack.id, warehouseId]);
         if (!current.rowCount) throw Object.assign(new Error('No se encontró una estantería del plano'), { status: 404 });
-        const previous = current.rows[0] as { id: string; depth_slots: number; level_count: number; bins_per_level: number };
+        const previous = current.rows[0] as { id: string; depth_slots: number; is_floor_storage: boolean; level_count: number; bins_per_level: number };
+        if (previous.is_floor_storage !== rack.is_floor_storage)
+          throw Object.assign(new Error(`No se puede cambiar el tipo de almacenamiento de ${rack.code}`), { status: 400 });
         if (rack.levelHeights.length < previous.level_count ||
             rack.binsPerLevel < previous.bins_per_level ||
             rack.depthSlots < previous.depth_slots)
@@ -1260,6 +1279,27 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
           [aisleId, rack.name, rack.code, rack.map_x, rack.map_y, rack.map_width, rack.map_height, rack.depthSlots, rack.id]
         );
         rackId = rack.id;
+        if (rack.is_floor_storage) {
+          const floorLevel = await client.query(
+            'SELECT id FROM rack_levels WHERE rack_id = $1 AND level_number = 0',
+            [rackId]
+          );
+          if (!floorLevel.rowCount)
+            throw Object.assign(new Error(`La zona de suelo ${rack.code} no tiene ubicación de suelo`), { status: 409 });
+          const floorBins = await client.query<{ id: string }>(
+            'SELECT id FROM bins WHERE rack_level_id = $1 ORDER BY id FOR UPDATE',
+            [floorLevel.rows[0].id]
+          );
+          if (floorBins.rowCount !== 1)
+            throw Object.assign(new Error(`La zona de suelo ${rack.code} debe tener una única ubicación`), { status: 409 });
+          const { code, barcode } = makeLocationCode(codePrefix, rack.code, 0, 1);
+          await client.query(
+            `UPDATE bins SET code = $1, barcode = $2, map_x = 0, map_y = 0,
+             map_width = $3, map_height = $4 WHERE id = $5`,
+            [code, barcode, rack.map_width, rack.map_height, floorBins.rows[0].id]
+          );
+          continue;
+        }
         const levels = await client.query('SELECT id, level_number FROM rack_levels WHERE rack_id = $1 ORDER BY level_number', [rackId]);
         const binWidth = rackBinModuleWidth(rack.map_width, rack.binsPerLevel);
         const binHeight = Math.max(20, Math.floor((rack.map_height - 56) / rack.levelHeights.length) - 8);
@@ -1320,11 +1360,24 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
         if (rack.depthSlots > maxRackDepthSlots(rack.levelHeights.length, rack.binsPerLevel, rack.map_height))
           throw Object.assign(new Error(`La capacidad máxima de ${rack.code} es de 100 ubicaciones`), { status: 400 });
         const inserted = await client.query(
-          `INSERT INTO racks (aisle_id, name, code, map_x, map_y, map_width, map_height, depth_slots)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-          [aisleId, rack.name, rack.code, rack.map_x, rack.map_y, rack.map_width, rack.map_height, rack.depthSlots]
+          `INSERT INTO racks (aisle_id, name, code, map_x, map_y, map_width, map_height, depth_slots, is_floor_storage)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+          [aisleId, rack.name, rack.code, rack.map_x, rack.map_y, rack.map_width, rack.map_height, rack.depthSlots, rack.is_floor_storage]
         );
         rackId = inserted.rows[0].id as string;
+        if (rack.is_floor_storage) {
+          const level = await client.query(
+            'INSERT INTO rack_levels (rack_id, level_number, height_cm) VALUES ($1, 0, 1) RETURNING id',
+            [rackId]
+          );
+          const { code, barcode } = makeLocationCode(codePrefix, rack.code, 0, 1);
+          await client.query(
+            `INSERT INTO bins (rack_level_id, code, barcode, map_x, map_y, map_width, map_height)
+             VALUES ($1, $2, $3, 0, 0, $4, $5)`,
+            [level.rows[0].id, code, barcode, rack.map_width, rack.map_height]
+          );
+          continue;
+        }
         const binWidth = rackBinModuleWidth(rack.map_width, rack.binsPerLevel);
         const binHeight = Math.max(20, Math.floor((rack.map_height - 56) / rack.levelHeights.length) - 8);
         for (let levelNumber = 1; levelNumber <= rack.levelHeights.length; levelNumber += 1) {
@@ -1422,7 +1475,8 @@ app.get('/api/locations', async (req, res, next) => {
       SELECT b.id, b.code, b.barcode, b.capacity, box_name.display_name, b.map_x, b.map_y, b.map_width, b.map_height,
              b.width_units, b.depth_units, b.depth_position, substring(b.code from '-H([0-9]+)$')::int AS slot_position, b.status,
              z.warehouse_id, w.name AS warehouse,
-             z.name AS zone, a.id AS aisle_id, a.code AS aisle, r.id AS rack_id, r.code AS rack, rl.level_number,
+             z.name AS zone, a.id AS aisle_id, a.code AS aisle, r.id AS rack_id, r.code AS rack, r.name AS rack_name,
+             r.is_floor_storage, rl.level_number,
              COALESCE(sum(sb.quantity), 0)::numeric AS quantity,
              EXISTS (
                SELECT 1
@@ -1474,7 +1528,8 @@ app.get('/api/locations', async (req, res, next) => {
         ) contents
       ) box_name ON true
       WHERE z.warehouse_id = $1 AND b.merged_into_bin_id IS NULL
-      GROUP BY b.id, box_name.display_name, z.name, a.id, a.code, r.id, r.code, rl.level_number, z.warehouse_id, w.name
+      GROUP BY b.id, box_name.display_name, z.name, a.id, a.code, r.id, r.code, r.name, r.is_floor_storage,
+               rl.level_number, z.warehouse_id, w.name
       ORDER BY b.map_y, b.map_x, b.code
     `, [warehouseId]);
     res.json(result.rows);
@@ -1708,11 +1763,13 @@ app.get('/api/racks', async (req, res, next) => {
     const warehouseId = requestedWarehouse.success ? requestedWarehouse.data : res.locals.warehouseId as string;
     const result = await pool.query(`
       SELECT r.id, r.aisle_id, r.name, r.code, r.map_x, r.map_y, r.map_width, r.map_height, r.depth_slots,
+             r.is_floor_storage,
              z.name AS zone, a.code AS aisle,
              COALESCE(levels.level_count, 0)::int AS level_count,
              COALESCE(levels.bins_per_level, 0)::int AS bins_per_level,
              COALESCE(levels.bin_count, 0)::int AS bin_count,
-             COALESCE(levels.level_heights, '[]'::json) AS level_heights,
+             CASE WHEN r.is_floor_storage THEN '[100]'::json
+                  ELSE COALESCE(levels.level_heights, '[]'::json) END AS level_heights,
              COALESCE(stock.units, 0)::numeric AS units
       FROM racks r
       JOIN aisles a ON a.id = r.aisle_id
@@ -3334,6 +3391,10 @@ async function start() {
     await pool.query(`
       ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS theme TEXT NOT NULL DEFAULT 'light';
+      UPDATE users SET theme = 'light' WHERE theme NOT IN ('light', 'dark');
+      ALTER TABLE users DROP CONSTRAINT IF EXISTS users_theme_check;
+      ALTER TABLE users ADD CONSTRAINT users_theme_check CHECK (theme IN ('light', 'dark'));
       UPDATE users SET active = false, password_hash = 'disabled' WHERE password_hash IS NULL;
       ALTER TABLE users ALTER COLUMN password_hash SET NOT NULL;
       ALTER TABLE users ALTER COLUMN role SET DEFAULT 'employee';
@@ -3358,6 +3419,7 @@ async function start() {
       ALTER TABLE racks ADD COLUMN IF NOT EXISTS map_y NUMERIC(7, 2) NOT NULL DEFAULT 30;
       ALTER TABLE racks ADD COLUMN IF NOT EXISTS map_width NUMERIC(7, 2) NOT NULL DEFAULT 480;
       ALTER TABLE racks ADD COLUMN IF NOT EXISTS map_height NUMERIC(7, 2) NOT NULL DEFAULT 280;
+      ALTER TABLE racks ADD COLUMN IF NOT EXISTS is_floor_storage BOOLEAN NOT NULL DEFAULT false;
       ALTER TABLE racks DROP CONSTRAINT IF EXISTS racks_map_width_check;
       ALTER TABLE racks ADD CONSTRAINT racks_map_width_check CHECK (map_width BETWEEN 160 AND 2000);
       ALTER TABLE racks DROP CONSTRAINT IF EXISTS racks_map_height_check;

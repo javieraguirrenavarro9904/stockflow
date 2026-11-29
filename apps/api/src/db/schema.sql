@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'employee' CHECK (role IN ('admin', 'employee')),
+  theme TEXT NOT NULL DEFAULT 'light' CHECK (theme IN ('light', 'dark')),
   active BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS racks (
   map_width NUMERIC(7, 2) NOT NULL DEFAULT 480 CHECK (map_width BETWEEN 160 AND 2000),
   map_height NUMERIC(7, 2) NOT NULL DEFAULT 280 CHECK (map_height BETWEEN 100 AND 1200),
   depth_slots SMALLINT NOT NULL DEFAULT 1 CHECK (depth_slots BETWEEN 1 AND 12),
+  is_floor_storage BOOLEAN NOT NULL DEFAULT false,
   UNIQUE (aisle_id, code)
 );
 

@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useId, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import {
   createWarehouseStructure, MAP_GRID_SIZE, MAP_RENDER_SCALE,
   type WarehousePoint, type WarehouseStructure
@@ -13,6 +13,7 @@ type MapRack = {
   map_width: string | number;
   map_height: string | number;
   bin_count: number;
+  is_floor_storage: boolean;
 };
 
 type MapLocation = { rack_id: string; quantity: string | number; in_use: boolean };
@@ -36,7 +37,6 @@ type Props = {
   onSelectRack: (rackId: string) => void;
   onMoveRack: (rackId: string, x: number, y: number) => void;
   onResizeRack: (rackId: string, width: number, height: number) => void;
-  onDropRack: (x: number, y: number) => void;
   onAddPerimeterPoint: (point: WarehousePoint) => void;
   onMovePerimeterPoint: (index: number, point: WarehousePoint) => void;
   onFinishPerimeter: () => void;
@@ -53,7 +53,7 @@ const createStructureId = () => typeof crypto.randomUUID === 'function'
 export default function WarehouseMap2D({
   width, height, zoom, racks, locations, selectedRackId, editing,
   perimeter, perimeterDraft, drawingPerimeter, editingPerimeter, structures, drawingStructureType, selectedStructureId, canvasRef,
-  onSelectRack, onMoveRack, onResizeRack, onDropRack, onAddPerimeterPoint, onMovePerimeterPoint, onFinishPerimeter,
+  onSelectRack, onMoveRack, onResizeRack, onAddPerimeterPoint, onMovePerimeterPoint, onFinishPerimeter,
   onAddStructure, onSelectStructure
 }: Props) {
   const drag = useRef<
@@ -216,16 +216,6 @@ export default function WarehouseMap2D({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
-  const drop = (event: DragEvent<HTMLDivElement>) => {
-    if (event.dataTransfer.getData('application/stockflow-map-element') !== 'rack') return;
-    event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect();
-    onDropRack(
-      Math.max(0, Math.min(width, (event.clientX - rect.left) * width / rect.width)),
-      Math.max(0, Math.min(height, (event.clientY - rect.top) * height / rect.height))
-    );
-  };
-
   const handleKeyDown = (event: KeyboardEvent<SVGSVGElement>) => {
     const selectedIndex = racks.findIndex((rack) => rack.id === selectedRackId);
     if (event.key === 'Enter' && selectedRackId) onSelectRack(selectedRackId);
@@ -246,10 +236,6 @@ export default function WarehouseMap2D({
       ref={canvasRef}
       className={`warehouse-map-canvas ${editing ? 'editing' : ''} ${drawingPerimeter ? 'drawing-perimeter' : ''}`}
       style={{ width: width * MAP_RENDER_SCALE, height: height * MAP_RENDER_SCALE, transform: `scale(${zoom})`, transformOrigin: 'top left' }}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes('application/stockflow-map-element')) event.preventDefault();
-      }}
-      onDrop={drop}
     >
       <svg
         aria-label="Plano cenital del almacén. Navega entre estanterías con las flechas y pulsa Intro para abrir una."
@@ -369,6 +355,49 @@ export default function WarehouseMap2D({
           const centerY = y + rackHeight / 2;
           const barWidth = Math.min(rackWidth * 0.62, 1500);
 
+          if (rack.is_floor_storage) {
+            return (
+              <g
+                key={rack.id}
+                aria-label={`Ubicación de suelo ${rack.name}`}
+                style={{ cursor: editing ? 'grab' : 'pointer' }}
+              >
+                <rect
+                  x={x}
+                  y={y}
+                  width={rackWidth}
+                  height={rackHeight}
+                  rx="18"
+                  fill={occupancy > 0 ? '#d9e7f2' : '#e8eef3'}
+                  stroke={selected ? '#286b9b' : '#718ba0'}
+                  strokeWidth={selected ? 30 : 20}
+                  strokeDasharray="70 35"
+                />
+                <text
+                  x={centerX}
+                  y={centerY - 30}
+                  fill="#263f52"
+                  fontSize={Math.max(24, Math.min(168, rackWidth * 0.72 / Math.max(1, rack.name.length * 0.56) * 1.1))}
+                  fontWeight="700"
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                >{rack.name}</text>
+                <text
+                  x={centerX}
+                  y={centerY + 70}
+                  fill="#526b7d"
+                  fontSize="72"
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                >{occupancy > 0 ? 'SUELO · OCUPADO' : 'SUELO · VACÍO'}</text>
+                {editing && <>
+                  <rect x={x + rackWidth - 100} y={y + rackHeight - 100} width="140" height="140" fill="#fff" stroke="#286b9b" strokeWidth="20" />
+                  <path d={`M ${x + rackWidth - 80} ${y + rackHeight - 20} L ${x + rackWidth - 20} ${y + rackHeight - 80}`} fill="none" stroke="#286b9b" strokeWidth="20" />
+                </>}
+              </g>
+            );
+          }
+
           return (
             <g
               key={rack.id}
@@ -410,7 +439,7 @@ export default function WarehouseMap2D({
             </g>
           );
         })}
-        {!racks.length && <text x={width / 2} y={height / 2} fill="#97a39c" fontSize="132" textAnchor="middle" dominantBaseline="middle">Activa “Editar plano” y añade una estantería.</text>}
+        {!racks.length && <text x={width / 2} y={height / 2} fill="#97a39c" fontSize="132" textAnchor="middle" dominantBaseline="middle">Activa “Editar plano” para añadir ubicaciones.</text>}
       </svg>
     </div>
   );
