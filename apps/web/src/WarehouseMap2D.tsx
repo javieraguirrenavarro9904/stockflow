@@ -355,53 +355,10 @@ export default function WarehouseMap2D({
           const centerY = y + rackHeight / 2;
           const barWidth = Math.min(rackWidth * 0.62, 1500);
 
-          if (rack.is_floor_storage) {
-            return (
-              <g
-                key={rack.id}
-                aria-label={`Ubicación de suelo ${rack.name}`}
-                style={{ cursor: editing ? 'grab' : 'pointer' }}
-              >
-                <rect
-                  x={x}
-                  y={y}
-                  width={rackWidth}
-                  height={rackHeight}
-                  rx="18"
-                  fill={occupancy > 0 ? '#d9e7f2' : '#e8eef3'}
-                  stroke={selected ? '#286b9b' : '#718ba0'}
-                  strokeWidth={selected ? 30 : 20}
-                  strokeDasharray="70 35"
-                />
-                <text
-                  x={centerX}
-                  y={centerY - 30}
-                  fill="#263f52"
-                  fontSize={Math.max(24, Math.min(168, rackWidth * 0.72 / Math.max(1, rack.name.length * 0.56) * 1.1))}
-                  fontWeight="700"
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                >{rack.name}</text>
-                <text
-                  x={centerX}
-                  y={centerY + 70}
-                  fill="#526b7d"
-                  fontSize="72"
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                >{occupancy > 0 ? 'SUELO · OCUPADO' : 'SUELO · VACÍO'}</text>
-                {editing && <>
-                  <rect x={x + rackWidth - 100} y={y + rackHeight - 100} width="140" height="140" fill="#fff" stroke="#286b9b" strokeWidth="20" />
-                  <path d={`M ${x + rackWidth - 80} ${y + rackHeight - 20} L ${x + rackWidth - 20} ${y + rackHeight - 80}`} fill="none" stroke="#286b9b" strokeWidth="20" />
-                </>}
-              </g>
-            );
-          }
-
           return (
             <g
               key={rack.id}
-              aria-label={`Estantería ${rack.name}`}
+              aria-label={`${rack.is_floor_storage ? 'Ubicación de suelo' : 'Estantería'} ${rack.name}`}
               style={{ cursor: editing ? 'grab' : 'pointer' }}
             >
               <rect

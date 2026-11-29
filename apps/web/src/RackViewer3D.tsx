@@ -26,6 +26,7 @@ type Rack = {
   bins_per_level: number;
   depth_slots: number;
   level_heights: (string | number)[];
+  is_floor_storage?: boolean;
 };
 
 type Props = {
@@ -54,6 +55,7 @@ function ResizeCamera() {
 }
 
 function RackScene({ rack, locations, selectedId, onSelectProduct, productId, selectableLocationIds, showAllLocations, showLocationLabels = true }: Props) {
+  const isFloorStorage = rack.is_floor_storage ?? false;
   const width = Math.max(1.6, number(rack.map_width) / 100);
   const depth = Math.max(1, number(rack.map_height) / 100);
   const uprightWidth = Math.min(0.12, Math.max(0.05, width * 0.025));
@@ -69,9 +71,9 @@ function RackScene({ rack, locations, selectedId, onSelectProduct, productId, se
   }, [rack.level_count, rack.level_heights]);
   const finalLevelSpacing = Math.max(0.01, number(rack.level_heights.at(-1) ?? 240) / 100);
   const finalBoxHeight = Math.min(0.62, Math.max(0.12, finalLevelSpacing * 0.65));
-  const rackHeight = (levelPositions.at(-1) ?? 0.12) + finalBoxHeight + 0.1;
   const floorGap = Math.max(0.1, (levelPositions[0] ?? 0.42) - beamHeight / 2 - 0.04);
   const floorBoxHeight = Math.min(0.55, floorGap * 0.75);
+  const rackHeight = isFloorStorage ? floorBoxHeight + 0.15 : (levelPositions.at(-1) ?? 0.12) + finalBoxHeight + 0.1;
   const gridSize = Math.max(12, Math.ceil(Math.max(width, depth) * 1.5 / 2) * 2);
   const gridDivisions = Math.max(24, Math.round(gridSize * 2));
   const usableWidth = width - uprightWidth * 2;
@@ -90,14 +92,14 @@ function RackScene({ rack, locations, selectedId, onSelectProduct, productId, se
       <directionalLight position={[-5, 4, -4]} intensity={1} />
       <gridHelper args={[gridSize, gridDivisions, '#cdd8d0', '#e4eae6']} position={[0, 0.01, 0]} />
 
-      {[-1, 1].flatMap((xSide) => [-1, 1].map((zSide) => (
+      {!isFloorStorage && [-1, 1].flatMap((xSide) => [-1, 1].map((zSide) => (
         <mesh key={`upright-${xSide}-${zSide}`} position={[xSide * (width / 2 - uprightWidth / 2), rackHeight / 2, zSide * (depth / 2 - uprightDepth / 2)]} castShadow>
           <boxGeometry args={[uprightWidth, rackHeight, uprightDepth]} />
           <meshStandardMaterial color="#1769aa" metalness={0.72} roughness={0.3} />
         </mesh>
       )))}
 
-      {levelPositions.map((y, index) => (
+      {!isFloorStorage && levelPositions.map((y, index) => (
         <group key={`level-${index}`} position={[0, y, 0]}>
           {[-1, 1].map((zSide) => (
             <mesh key={zSide} position={[0, 0, zSide * (depth / 2 - uprightDepth / 2)]} castShadow>
@@ -175,12 +177,12 @@ export default function RackViewer3D(props: Props) {
   }, [props.rack.level_heights, props.rack.map_height, props.rack.map_width]);
 
   return (
-    <div className="rack-webgl-canvas" role="application" aria-label={`Visor 3D de la estantería ${props.rack.name}`}>
+    <div className="rack-webgl-canvas" role="application" aria-label={`Visor 3D ${props.rack.is_floor_storage ? 'de la ubicación de suelo' : 'de la estantería'} ${props.rack.name}`}>
       <Canvas key={props.rack.code} camera={camera} shadows>
         <ResizeCamera />
         <RackScene {...props} />
       </Canvas>
-      <span className="rack-webgl-hint">Arrastra para rotar · rueda para zoom · clic en un paquete para seleccionarlo</span>
+      <span className="rack-webgl-hint">Arrastra para rotar · rueda para zoom · clic en una caja para seleccionarla</span>
     </div>
   );
 }

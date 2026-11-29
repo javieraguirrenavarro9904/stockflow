@@ -1249,6 +1249,8 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
             x: rack.map_x, y: rack.map_y, width: rack.map_width, height: rack.map_height
           }, perimeter))
         throw Object.assign(new Error(`La estantería ${rack.code} debe quedar dentro del almacén`), { status: 400 });
+      if (rack.binsPerLevel > maxRackBinsForWidth(rack.map_width))
+        throw Object.assign(new Error(`El ancho de ${rack.code} no permite tantos huecos por nivel`), { status: 400 });
 
       let rackId: string;
       if (rack.id) {
@@ -1271,8 +1273,6 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
             rack.binsPerLevel < previous.bins_per_level ||
             rack.depthSlots < previous.depth_slots)
           throw Object.assign(new Error(`No se pueden eliminar niveles o ubicaciones existentes de ${rack.code}`), { status: 409 });
-        if (rack.binsPerLevel > previous.bins_per_level && rack.binsPerLevel > maxRackBinsForWidth(rack.map_width))
-          throw Object.assign(new Error(`El ancho de ${rack.code} no permite añadir tantos huecos por nivel`), { status: 400 });
         await client.query(
           `UPDATE racks SET aisle_id = $1, name = $2, code = $3, map_x = $4, map_y = $5, map_width = $6, map_height = $7, depth_slots = $8
            WHERE id = $9`,
@@ -1286,18 +1286,38 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
           );
           if (!floorLevel.rowCount)
             throw Object.assign(new Error(`La zona de suelo ${rack.code} no tiene ubicación de suelo`), { status: 409 });
-          const floorBins = await client.query<{ id: string }>(
-            'SELECT id FROM bins WHERE rack_level_id = $1 ORDER BY id FOR UPDATE',
+          const floorBins = await client.query<{ id: string; width_units: number; depth_position: number; slot_position: number }>(
+            `SELECT id, width_units, depth_position, substring(code from '-H([0-9]+)$')::int AS slot_position
+             FROM bins WHERE rack_level_id = $1 ORDER BY depth_position, slot_position FOR UPDATE`,
             [floorLevel.rows[0].id]
           );
-          if (floorBins.rowCount !== 1)
-            throw Object.assign(new Error(`La zona de suelo ${rack.code} debe tener una única ubicación`), { status: 409 });
-          const { code, barcode } = makeLocationCode(codePrefix, rack.code, 0, 1);
-          await client.query(
-            `UPDATE bins SET code = $1, barcode = $2, map_x = 0, map_y = 0,
-             map_width = $3, map_height = $4 WHERE id = $5`,
-            [code, barcode, rack.map_width, rack.map_height, floorBins.rows[0].id]
-          );
+          const binWidth = rackBinModuleWidth(rack.map_width, rack.binsPerLevel);
+          const binHeight = Math.max(20, rack.map_height - 64);
+          const existingPositions = new Set<string>();
+          for (const bin of floorBins.rows) {
+            const depthPosition = Number(bin.depth_position);
+            const slotPosition = Number(bin.slot_position);
+            existingPositions.add(`${depthPosition}:${slotPosition}`);
+            const { code, barcode } = makeLocationCode(codePrefix, rack.code, 0, slotPosition, depthPosition);
+            await client.query(
+              `UPDATE bins SET code = $1, barcode = $2, map_x = $3, map_y = $4, map_width = $5, map_height = $6
+               WHERE id = $7`,
+              [code, barcode, rack.map_x + 22 + (slotPosition - 1) * (binWidth + 6), rack.map_y + 38,
+                binWidth * Number(bin.width_units) + 6 * (Number(bin.width_units) - 1), binHeight, bin.id]
+            );
+          }
+          for (let depthPosition = 1; depthPosition <= rack.depthSlots; depthPosition += 1) {
+            for (let position = 1; position <= rack.binsPerLevel; position += 1) {
+              if (existingPositions.has(`${depthPosition}:${position}`)) continue;
+              const { code, barcode } = makeLocationCode(codePrefix, rack.code, 0, position, depthPosition);
+              await client.query(
+                `INSERT INTO bins (rack_level_id, code, barcode, map_x, map_y, map_width, map_height, depth_position)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+                [floorLevel.rows[0].id, code, barcode, rack.map_x + 22 + (position - 1) * (binWidth + 6),
+                  rack.map_y + 38, binWidth, binHeight, depthPosition]
+              );
+            }
+          }
           continue;
         }
         const levels = await client.query('SELECT id, level_number FROM rack_levels WHERE rack_id = $1 ORDER BY level_number', [rackId]);
@@ -1366,16 +1386,8 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
         );
         rackId = inserted.rows[0].id as string;
         if (rack.is_floor_storage) {
-          const level = await client.query(
-            'INSERT INTO rack_levels (rack_id, level_number, height_cm) VALUES ($1, 0, 1) RETURNING id',
-            [rackId]
-          );
-          const { code, barcode } = makeLocationCode(codePrefix, rack.code, 0, 1);
-          await client.query(
-            `INSERT INTO bins (rack_level_id, code, barcode, map_x, map_y, map_width, map_height)
-             VALUES ($1, $2, $3, 0, 0, $4, $5)`,
-            [level.rows[0].id, code, barcode, rack.map_width, rack.map_height]
-          );
+          await addRackFloorBins(client, rackId, codePrefix, rack.code, rack.map_x, rack.map_y,
+            rack.map_width, rack.map_height, 0, rack.binsPerLevel, rack.depthSlots);
           continue;
         }
         const binWidth = rackBinModuleWidth(rack.map_width, rack.binsPerLevel);

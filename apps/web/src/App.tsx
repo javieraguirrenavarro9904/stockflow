@@ -169,7 +169,7 @@ function locationSlotPosition(code: string) {
 }
 function locationLabel(location: Location) {
   if (location.is_floor_storage)
-    return `${location.warehouse} · Suelo · ${location.rack_name}`;
+    return `${location.warehouse} · Suelo · ${location.rack_name} · ${location.code}`;
   const position = locationSlotPosition(location.code);
   const level = location.level_number === 0 ? 'Suelo' : `Nivel ${String(location.level_number).padStart(2, '0')}`;
   const route = `${location.warehouse} · ${location.zone} · Pasillo ${location.aisle} · Estantería ${location.rack} · ${level} · Hueco ${position}`;
@@ -1205,23 +1205,27 @@ function WarehouseForm({ onSubmit, onCancel }: { onSubmit: (event: FormEvent<HTM
 function RackConfigForm({ rack, onChange, onDelete }: {
   rack: Rack; onChange: (field: string, value: string | number) => void; onDelete: () => void
 }) {
+  const isFloorStorage = rack.is_floor_storage;
+  const locationLevels = Math.max(1, rack.level_count);
   const maximumBins = Math.max(rack.bins_per_level, Math.min(
     maxRackBinsForWidth(number(rack.map_width)),
-    Math.floor(100 / (rack.level_count * rack.depth_slots))
+    Math.floor(100 / (locationLevels * rack.depth_slots))
   ));
-  const maximumDepthSlots = Math.max(rack.depth_slots, maxRackDepthSlots(rack.level_count, rack.bins_per_level, number(rack.map_height)));
+  const maximumDepthSlots = Math.max(rack.depth_slots, maxRackDepthSlots(locationLevels, rack.bins_per_level, number(rack.map_height)));
   const minimumDepth = Math.max(130, Math.ceil(rack.depth_slots * 20 / 0.72));
   const maximumLevels = Math.max(rack.level_count, Math.min(12, Math.floor(100 / (rack.bins_per_level * rack.depth_slots))));
   const totalHeight = calculateRackHeightCm(rack.level_heights.map(number));
   return <div className="rack-config-form">
     <label>Nombre<input required minLength={2} maxLength={100} value={rack.name} onChange={(event) => onChange('name', event.target.value)} /></label>
     <label>Código<input required pattern="[A-Za-z0-9-]{2,24}" value={rack.code} onChange={(event) => onChange('code', event.target.value.toUpperCase())} /></label>
-    <div className="form-row"><label>Niveles<input type="number" min={rack.level_count} max={maximumLevels} value={rack.level_count} onChange={(event) => onChange('level_count', Number(event.target.value))} /></label><label>Huecos / nivel<input type="number" min={rack.bins_per_level} max={maximumBins} value={rack.bins_per_level} onChange={(event) => onChange('bins_per_level', Number(event.target.value))} /></label></div>
+    {isFloorStorage
+      ? <div className="form-row"><label>Huecos de suelo<input type="number" min={rack.bins_per_level} max={maximumBins} value={rack.bins_per_level} onChange={(event) => onChange('bins_per_level', Number(event.target.value))} /></label><label>Filas de fondo<input type="number" min={rack.depth_slots} max={maximumDepthSlots} value={rack.depth_slots} onChange={(event) => onChange('depth_slots', Number(event.target.value))} /></label></div>
+      : <div className="form-row"><label>Niveles<input type="number" min={rack.level_count} max={maximumLevels} value={rack.level_count} onChange={(event) => onChange('level_count', Number(event.target.value))} /></label><label>Huecos / nivel<input type="number" min={rack.bins_per_level} max={maximumBins} value={rack.bins_per_level} onChange={(event) => onChange('bins_per_level', Number(event.target.value))} /></label></div>}
     <div className="form-row"><label>Ancho (cm)<input type="number" min={Math.min(220, number(rack.map_width))} max="2000" step="10" value={number(rack.map_width)} onChange={(event) => onChange('map_width', Number(event.target.value))} /><small className="field-help">Mínimo: {Math.min(220, number(rack.map_width))} cm · Máximo: 2000 cm.</small></label><label>Fondo (cm)<input type="number" min={minimumDepth} max="1200" step="10" value={number(rack.map_height)} onChange={(event) => onChange('map_height', Number(event.target.value))} /><small className="field-help">Mínimo: {minimumDepth} cm · Máximo: 1200 cm.</small></label></div>
-    <label>Huecos de fondo<input type="number" min={rack.depth_slots} max={maximumDepthSlots} value={rack.depth_slots} onChange={(event) => onChange('depth_slots', Number(event.target.value))} /></label>
-    <div className="rack-level-heights"><strong>Separación vertical de cada nivel</strong><span>Altura total: {totalHeight} cm · máximo 1200 cm</span>{rack.level_heights.map((height, index) => <label key={index}>Nivel {index + 1} (cm)<input type="number" min="30" max="1000" value={number(height)} onChange={(event) => onChange(`height_${index}`, Number(event.target.value))} /></label>)}</div>
-    <small className="rack-config-note">Los niveles y huecos con historial no se pueden reducir ni eliminar.</small>
-    <button className="button button-danger full-button" onClick={onDelete}><Archive size={15} /> Eliminar estantería</button>
+    {!isFloorStorage && <><label>Huecos de fondo<input type="number" min={rack.depth_slots} max={maximumDepthSlots} value={rack.depth_slots} onChange={(event) => onChange('depth_slots', Number(event.target.value))} /></label>
+      <div className="rack-level-heights"><strong>Separación vertical de cada nivel</strong><span>Altura total: {totalHeight} cm · máximo 1200 cm</span>{rack.level_heights.map((height, index) => <label key={index}>Nivel {index + 1} (cm)<input type="number" min="30" max="1000" value={number(height)} onChange={(event) => onChange(`height_${index}`, Number(event.target.value))} /></label>)}</div></>}
+    <small className="rack-config-note">{isFloorStorage ? 'Los huecos de suelo con historial no se pueden reducir ni eliminar.' : 'Los niveles y huecos con historial no se pueden reducir ni eliminar.'}</small>
+    <button className="button button-danger full-button" onClick={onDelete}><Archive size={15} /> {isFloorStorage ? 'Eliminar ubicación de suelo' : 'Eliminar estantería'}</button>
   </div>;
 }
 
@@ -1470,7 +1474,7 @@ function RackCreationForm({ initialAisleId, initialWidth, initialDepth, maxWidth
 
 function FloorAreaCreationForm({ initialWidth, initialHeight, maxWidth, maxHeight, existingCodes, onSubmit, onCancel }: {
   initialWidth: number; initialHeight: number; maxWidth: number; maxHeight: number;
-  existingCodes: string[]; onSubmit: (values: { name: string; code: string; width: number; height: number }) => void; onCancel: () => void
+  existingCodes: string[]; onSubmit: (values: { name: string; code: string; width: number; height: number; binsPerLevel: number; depthSlots: number }) => void; onCancel: () => void
 }) {
   const [code, setCode] = useState(() => {
     let suffix = 1;
@@ -1482,20 +1486,34 @@ function FloorAreaCreationForm({ initialWidth, initialHeight, maxWidth, maxHeigh
     return candidate;
   });
   const [codeError, setCodeError] = useState('');
+  const [dimensionError, setDimensionError] = useState('');
   return <form className="rack-wizard-form" onSubmit={(event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const areaCode = String(form.get('code')).trim().toUpperCase();
+    const width = Number(form.get('width'));
+    const height = Number(form.get('height'));
+    const binsPerLevel = Number(form.get('binsPerLevel'));
+    const depthSlots = Number(form.get('depthSlots'));
     if (existingCodes.some((existingCode) => existingCode.toUpperCase() === areaCode)) {
       setCodeError('Ya existe una estantería o ubicación de suelo con este código.');
       return;
     }
+    if (binsPerLevel > maxRackBinsForWidth(width) ||
+        depthSlots > maxRackDepthSlots(1, binsPerLevel, height) ||
+        binsPerLevel * depthSlots > 100) {
+      setDimensionError('El ancho o el fondo no permiten crear tantos huecos de suelo.');
+      return;
+    }
     setCodeError('');
+    setDimensionError('');
     onSubmit({
       name: String(form.get('name')).trim(),
       code: areaCode,
-      width: Number(form.get('width')),
-      height: Number(form.get('height'))
+      width,
+      height,
+      binsPerLevel,
+      depthSlots
     });
   }}>
     <div className="form-row">
@@ -1506,6 +1524,11 @@ function FloorAreaCreationForm({ initialWidth, initialHeight, maxWidth, maxHeigh
       <label>Ancho (cm)<input name="width" type="number" min="160" max={maxWidth} step="10" defaultValue={initialWidth} required /></label>
       <label>Fondo (cm)<input name="height" type="number" min="130" max={maxHeight} step="10" defaultValue={initialHeight} required /></label>
     </div>
+    <div className="form-row">
+      <label>Huecos de suelo<input name="binsPerLevel" type="number" min="1" max="12" defaultValue={Math.min(4, maxRackBinsForWidth(initialWidth))} required /></label>
+      <label>Filas de fondo<input name="depthSlots" type="number" min="1" max="12" defaultValue="1" required /></label>
+    </div>
+    {dimensionError && <small className="rack-form-error">{dimensionError}</small>}
     <div className="form-actions"><button type="button" className="button button-secondary" onClick={onCancel}>Cancelar</button><button className="button button-primary"><Package size={15} /> Crear ubicación de suelo</button></div>
   </form>;
 }
@@ -1526,22 +1549,25 @@ function Rack3DView({ rack, locations, selected, products, warehouseId, isAdmin,
     setEditingExpectedLocationId(null);
   }, [rack.id, selected?.level_number]);
   const currentBin = selected?.rack_id === rack.id ? selected : null;
+  const floorStorage = rack.is_floor_storage;
 
   return <>
-    <PageIntro eyebrow="VISTA 3D" title={rack.name} description={`${rack.level_count} niveles · ${rack.bins_per_level} huecos por nivel`} actions={<>
+    <PageIntro eyebrow="VISTA 3D" title={rack.name} description={floorStorage
+      ? `${rack.bin_count} ubicaciones de suelo · ${rack.bins_per_level} huecos por fila`
+      : `${rack.level_count} niveles · ${rack.bins_per_level} huecos por nivel`} actions={<>
       {editing && <><button className="button button-secondary" disabled={saving} onClick={onDiscard}>Descartar cambios</button><button className="button button-primary" disabled={saving} onClick={onSave}><Check size={15} />{saving ? 'Guardando…' : 'Guardar y salir'}</button></>}
       {!editing && isAdmin && <button className="button button-secondary" onClick={() => setQrLabelsOpen(true)}><QrCode size={15} /> Imprimir etiquetas QR</button>}
       <button className="button button-secondary" onClick={onBack}><ArrowLeft size={15} /> {editing ? 'Volver al editor 2D' : 'Volver al mapa 2D'}</button>
     </>} />
     <section className="rack3d-layout">
       <div className="panel rack3d-panel">
-        <div className="rack3d-heading"><div><span className="eyebrow">ESTANTERÍA INDUSTRIAL · VISTA 3D</span><h2>{rack.name}</h2><p>Selecciona un paquete para consultar el producto y su ubicación.</p></div></div>
+        <div className="rack3d-heading"><div><span className="eyebrow">{floorStorage ? 'ALMACENAMIENTO DE SUELO · VISTA 3D' : 'ESTANTERÍA INDUSTRIAL · VISTA 3D'}</span><h2>{rack.name}</h2><p>Selecciona una caja para consultar los productos y su ubicación.</p></div></div>
         <div className="rack3d-stage"><Suspense fallback={<div className="rack3d-loading">Cargando visor 3D…</div>}><RackViewer3D rack={rack} locations={locations} selectedId={selected?.id ?? null} showLocationLabels={!qrLabelsOpen} onSelectProduct={(_products, location) => {
           onSelect(locations.find((item) => item.id === location.id) ?? null);
         }} /></Suspense></div>
       </div>
       <aside className="panel rack3d-detail">
-        {editing && isAdmin ? <><div className="location-heading"><div><span className="eyebrow">CONFIGURACIÓN</span><h2>Estantería</h2></div></div><RackConfigForm rack={rack} onChange={onChange} onDelete={onDelete} /></>
+        {editing && isAdmin ? <><div className="location-heading"><div><span className="eyebrow">CONFIGURACIÓN</span><h2>{floorStorage ? 'Ubicación de suelo' : 'Estantería'}</h2></div></div><RackConfigForm rack={rack} onChange={onChange} onDelete={onDelete} /></>
           : currentBin ? <><div className="location-heading"><div><span className="eyebrow">CAJA</span><h2>{currentBin.display_name || currentBin.code}</h2><small>{currentBin.code}</small></div><span className={`rack3d-unit-pill ${currentBin.in_use ? 'in-use' : ''}`}>{currentBin.in_use ? 'En uso' : `${formatNumber(currentBin.quantity)} uds.`}</span></div><div className="rack3d-detail-content">
               {currentBin.in_use && <div className="in-use-location-notice">Esta ubicación está reservada. Devuelve aquí los artículos pendientes; no se puede almacenar nada más.</div>}
               <h3>Existencias reales</h3>{currentBin.products.filter((product) => number(product.quantity) > 0).map((product) => <div className="location-product" key={`${product.productId}-${product.lot}`}><span className="product-thumb thumb-0"><Package size={16} /></span><span><strong>{product.name}</strong><small>{product.sku}{product.lot ? ` · Lote ${product.lot}` : ''}</small></span><b>{formatNumber(product.quantity)} uds.</b></div>)}
@@ -1550,7 +1576,7 @@ function Rack3DView({ rack, locations, selected, products, warehouseId, isAdmin,
             {showExpectedContent && isAdmin && <button className="button button-secondary full-button" onClick={() => setEditingExpectedLocationId(currentBin.id)}><Pencil size={14} /> Editar contenido esperado</button>}
             {showExpectedContent && editingExpectedLocationId === currentBin.id && <ExpectedContentEditor key={currentBin.id} location={currentBin} products={products} onSave={onSaveExpected} onCancel={() => setEditingExpectedLocationId(null)} />}
             {canMoveStock && <button className="button button-primary full-button" disabled={!currentBin.products.some((product) => number(product.quantity) > 0)} onClick={() => onMoveStock(currentBin)}><ArrowLeftRight size={15} /> Mover productos</button>}
-          </> : <div className="location-placeholder"><div className="placeholder-icon"><Package size={21} /></div><h3>Estantería completa</h3><p>Se muestran las ubicaciones de suelo y las cajas ocupadas. Selecciona una caja para consultar su contenido.</p><span className="rack3d-unit-pill">{formatNumber(rack.units)} unidades en esta estantería</span></div>}
+          </> : <div className="location-placeholder"><div className="placeholder-icon"><Package size={21} /></div><h3>{floorStorage ? 'Ubicación de suelo' : 'Estantería completa'}</h3><p>Se muestran las cajas ocupadas. Selecciona una para consultar su contenido.</p><span className="rack3d-unit-pill">{formatNumber(rack.units)} unidades {floorStorage ? 'en esta zona' : 'en esta estantería'}</span></div>}
       </aside>
     </section>
     {qrLabelsOpen && <QrLabelsModal rack={rack} warehouseId={warehouseId} onClose={() => setQrLabelsOpen(false)} />}
@@ -1671,14 +1697,15 @@ function qrCodeUrl(params: { warehouseId: string; locationId?: string; rackId?: 
 function QrLabelsModal({ rack, warehouseId, onClose }: {
   rack: Rack; warehouseId: string; onClose: () => void;
 }) {
+  const floorStorage = rack.is_floor_storage;
   const labels = [
-    { kind: 'ESTANTERÍA · VISTA 3D', title: rack.name, code: rack.code, url: qrCodeUrl({ warehouseId, rackId: rack.id }) }
+    { kind: `${floorStorage ? 'UBICACIÓN DE SUELO' : 'ESTANTERÍA'} · VISTA 3D`, title: rack.name, code: rack.code, url: qrCodeUrl({ warehouseId, rackId: rack.id }) }
   ];
 
   return <div className="modal-backdrop qr-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="modal qr-label-modal">
-      <div className="modal-heading qr-label-actions"><div><span className="eyebrow">ETIQUETA DE ESTANTERÍA</span><h2>QR · {rack.code}</h2></div><button className="icon-button" aria-label="Cerrar" onClick={onClose}><X size={18} /></button></div>
-      <div className="qr-print-actions"><p>Un QR abre la estantería completa en el visor 3D, con los nombres de sus cajas.</p><button className="button button-primary" onClick={() => window.print()}><Printer size={15} /> Imprimir etiqueta</button></div>
+      <div className="modal-heading qr-label-actions"><div><span className="eyebrow">{floorStorage ? 'ETIQUETA DE UBICACIÓN DE SUELO' : 'ETIQUETA DE ESTANTERÍA'}</span><h2>QR · {rack.code}</h2></div><button className="icon-button" aria-label="Cerrar" onClick={onClose}><X size={18} /></button></div>
+      <div className="qr-print-actions"><p>Un QR abre esta ubicación en el visor 3D, con los nombres de sus cajas.</p><button className="button button-primary" onClick={() => window.print()}><Printer size={15} /> Imprimir etiqueta</button></div>
       <p className="qr-print-note">Imprime usando una dirección accesible desde los móviles del almacén. La vista 3D requiere iniciar sesión.</p>
       <div className="qr-label-sheet single">{labels.map((label) => <article className="qr-label" key={`${label.kind}-${label.code}`}>
         <span className="qr-label-kind">{label.kind}</span><strong>{label.title}</strong><small>{label.code}</small>
@@ -2010,7 +2037,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
         const totalHeight = calculateRackHeightCm(rack.level_heights.map(number));
         return {
           ...rack, level_count: count,
-          bin_count: (count + 1) * rack.bins_per_level * rack.depth_slots,
+          bin_count: (count + (rack.is_floor_storage ? 0 : 1)) * rack.bins_per_level * rack.depth_slots,
           level_heights: makeRackLevelHeights(totalHeight, count)
         };
       }
@@ -2020,13 +2047,13 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
           Math.floor(100 / (rack.level_count * rack.depth_slots))
         ));
         const binsPerLevel = Math.max(rack.bins_per_level, Math.min(maximumBins, Number(value)));
-        return { ...rack, bins_per_level: binsPerLevel, bin_count: (rack.level_count + 1) * binsPerLevel * rack.depth_slots };
+        return { ...rack, bins_per_level: binsPerLevel, bin_count: (rack.level_count + (rack.is_floor_storage ? 0 : 1)) * binsPerLevel * rack.depth_slots };
       }
       if (field === 'depth_slots') {
         const depthSlots = Math.max(rack.depth_slots, Math.min(
           maxRackDepthSlots(rack.level_count, rack.bins_per_level, number(rack.map_height)), Number(value)
         ));
-        return { ...rack, depth_slots: depthSlots, bin_count: (rack.level_count + 1) * rack.bins_per_level * depthSlots };
+        return { ...rack, depth_slots: depthSlots, bin_count: (rack.level_count + (rack.is_floor_storage ? 0 : 1)) * rack.bins_per_level * depthSlots };
       }
       return { ...rack, [field]: value };
     }));
@@ -2223,7 +2250,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
     onSelect(null);
   };
 
-  const createFloorAreaDraft = (values: { name: string; code: string; width: number; height: number }) => {
+  const createFloorAreaDraft = (values: { name: string; code: string; width: number; height: number; binsPerLevel: number; depthSlots: number }) => {
     const aisle = aisles.find((item) => item.id === floorAreaWizard?.aisleId);
     if (!aisle || !floorAreaWizard) {
       window.alert('No se pudo asignar la ubicación de suelo al almacén.');
@@ -2248,9 +2275,9 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
       map_width: width,
       map_height: height,
       level_count: 0,
-      bins_per_level: 1,
-      depth_slots: 1,
-      bin_count: 1,
+      bins_per_level: values.binsPerLevel,
+      depth_slots: values.depthSlots,
+      bin_count: values.binsPerLevel * values.depthSlots,
       level_heights: [100],
       units: 0,
       is_floor_storage: true
@@ -2303,7 +2330,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
     return () => observer.disconnect();
   }, [warehouse.id, canvasWidth, canvasHeight, selectedRackId]);
   const selectedRackEntry = activeRacks.find((rack) => rack.id === selectedRackId) ?? null;
-  const selectedRack: Rack | null = selectedRackEntry?.is_floor_storage ? null : selectedRackEntry;
+  const selectedRack = selectedRackEntry;
   const rackLocations = selectedRack ? locations.filter((location) => location.rack_id === selectedRack.id) : [];
   const occupied = locations.filter((location) => number(location.quantity) > 0).length;
   const inUse = locations.filter((location) => location.in_use).length;
@@ -2447,7 +2474,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
         <div className="map-footer"><span><ShieldCheck size={15} />{editMode ? 'Cambios pendientes: guarda o descarta para salir' : 'Estanterías, ubicaciones de suelo y perímetro vinculados al almacén'}</span><span>{canvasWidth} × {canvasHeight} cm</span></div>
       </section>
       <aside className="panel location-panel">
-        {selected ? <><div className="location-heading"><div><span className="eyebrow">UBICACIÓN</span><h2>{selected.code}</h2></div><button className="icon-button" aria-label="Cerrar ubicación" onClick={() => onSelect(null)}><X size={17} /></button></div><div className="location-stats"><div><span>Unidades</span><strong>{formatNumber(selected.quantity)}</strong></div><div><span>Ubicación</span><strong>{selected.level_number === 0 ? 'Suelo' : `Nivel ${selected.level_number}`}</strong></div></div>        <div className="location-products">{selected.products.map((product) => <div className="location-product" key={`${product.productId}-${product.lot}`}><div><strong>{product.name}</strong><small>{product.sku}</small></div><b>{formatNumber(product.quantity)} uds.</b></div>)}{!selected.products.length && <div className="location-empty">Ubicación disponible.</div>}</div>{canMoveStock && <button className="button button-primary full-button" onClick={() => onMoveStock(selected)}><ArrowLeftRight size={16} /> Mover stock</button>}{isAdmin && editMode && selectedRackEntry?.is_floor_storage && <button className="button button-danger full-button" onClick={() => removeRack(selectedRackEntry)}><Trash2 size={15} /> Eliminar ubicación de suelo</button>}</>
+        {selected ? <><div className="location-heading"><div><span className="eyebrow">UBICACIÓN</span><h2>{selected.code}</h2></div><button className="icon-button" aria-label="Cerrar ubicación" onClick={() => onSelect(null)}><X size={17} /></button></div><div className="location-stats"><div><span>Unidades</span><strong>{formatNumber(selected.quantity)}</strong></div><div><span>Ubicación</span><strong>{selected.level_number === 0 ? 'Suelo' : `Nivel ${selected.level_number}`}</strong></div></div>        <div className="location-products">{selected.products.map((product) => <div className="location-product" key={`${product.productId}-${product.lot}`}><div><strong>{product.name}</strong><small>{product.sku}</small></div><b>{formatNumber(product.quantity)} uds.</b></div>)}{!selected.products.length && <div className="location-empty">Ubicación disponible.</div>}</div>{canMoveStock && <button className="button button-primary full-button" onClick={() => onMoveStock(selected)}><ArrowLeftRight size={16} /> Mover stock</button>}</>
           : <div className="location-placeholder"><div className="placeholder-icon"><Map size={21} /></div><h3>Selecciona una ubicación</h3><p>Elige una estantería o una zona de suelo en el plano.</p></div>}
       </aside>
     </div>
@@ -2868,8 +2895,7 @@ function MovementForm({ products, locations, racks, warehouses, inUseLoans, curr
             : 'No hay ubicaciones activas compatibles. Libera un hueco o añade estanterías o ubicaciones de suelo en el mapa.'}</div>}
         </div>
         <div className="movement-rack-view">
-          {selectedRack?.is_floor_storage ? <div className="floor-location-options">{selectableRackLocations.map((location) => <button type="button" className="floor-location-option" key={location.id} onClick={() => chooseLocation(location)}><strong>{location.display_name ?? selectedRack.name}</strong><span>{locationLabel(location)}</span><small>{formatNumber(location.quantity)} uds. disponibles</small></button>)}</div>
-            : selectedRack ? <><div className="movement-rack-legend"><span><i className="product-bin-legend" /> Ubicación con este producto</span>{locationRole === 'to' && <span><i className={type === 'return' ? 'in-use-bin-legend' : 'empty-bin-legend'} /> {type === 'return' ? 'Ubicación original para devolver' : 'Hueco vacío disponible'}</span>}</div><div className="movement-rack-canvas"><Suspense fallback={<div className="rack3d-loading">Cargando estantería 3D…</div>}><RackViewer3D key={`${selectedRack.id}-${productId}`} rack={selectedRack} locations={selectedRackLocations} selectedId={null} productId={productId} selectableLocationIds={selectableRackLocations.map((location) => location.id)} showAllLocations onSelectProduct={(_storedProducts, rackLocation) => {
+          {selectedRack ? <><div className="movement-rack-legend"><span><i className="product-bin-legend" /> Ubicación con este producto</span>{locationRole === 'to' && <span><i className={type === 'return' ? 'in-use-bin-legend' : 'empty-bin-legend'} /> {type === 'return' ? 'Ubicación original para devolver' : 'Hueco vacío disponible'}</span>}</div><div className="movement-rack-canvas"><Suspense fallback={<div className="rack3d-loading">Cargando visor 3D…</div>}><RackViewer3D key={`${selectedRack.id}-${productId}`} rack={selectedRack} locations={selectedRackLocations} selectedId={null} productId={productId} selectableLocationIds={selectableRackLocations.map((location) => location.id)} showAllLocations onSelectProduct={(_storedProducts, rackLocation) => {
             const location = selectedRackLocations.find((item) => item.id === rackLocation.id);
             if (location) chooseLocation(location);
           }} /></Suspense></div><p className="movement-rack-hint">Haz clic en una caja resaltada para seleccionar la ubicación. Las cajas grises no se pueden elegir.</p></>
