@@ -1255,24 +1255,63 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
       let rackId: string;
       if (rack.id) {
         const current = await client.query(`
-          SELECT r.id, r.depth_slots, r.is_floor_storage,
-                 (SELECT count(*)::int FROM rack_levels WHERE rack_id = r.id AND level_number > 0) AS level_count,
-                 COALESCE((SELECT max(bin_count) FROM (
-                   SELECT count(*)::int AS bin_count FROM rack_levels rl
-                   JOIN bins b ON b.rack_level_id = rl.id WHERE rl.rack_id = r.id
-                   GROUP BY rl.id, b.depth_position
-                 ) levels), 0)::int AS bins_per_level
+          SELECT r.id, r.is_floor_storage,
+                 (SELECT count(*)::int FROM rack_levels WHERE rack_id = r.id AND level_number > 0) AS level_count
           FROM racks r JOIN aisles a ON a.id = r.aisle_id JOIN zones z ON z.id = a.zone_id
           WHERE r.id = $1 AND z.warehouse_id = $2 FOR UPDATE OF r
         `, [rack.id, warehouseId]);
         if (!current.rowCount) throw Object.assign(new Error('No se encontró una estantería del plano'), { status: 404 });
-        const previous = current.rows[0] as { id: string; depth_slots: number; is_floor_storage: boolean; level_count: number; bins_per_level: number };
+        const previous = current.rows[0] as { id: string; is_floor_storage: boolean; level_count: number };
         if (previous.is_floor_storage !== rack.is_floor_storage)
           throw Object.assign(new Error(`No se puede cambiar el tipo de almacenamiento de ${rack.code}`), { status: 400 });
-        if (rack.levelHeights.length < previous.level_count ||
-            rack.binsPerLevel < previous.bins_per_level ||
-            rack.depthSlots < previous.depth_slots)
-          throw Object.assign(new Error(`No se pueden eliminar niveles o ubicaciones existentes de ${rack.code}`), { status: 409 });
+        const binsToRemove = await client.query<{ id: string; code: string }>(`
+          SELECT b.id, b.code
+          FROM bins b
+          JOIN rack_levels rl ON rl.id = b.rack_level_id
+          WHERE rl.rack_id = $1 AND (
+            rl.level_number > $2 OR
+            b.depth_position > $3 OR
+            substring(b.code from '-H([0-9]+)$')::int + b.width_units - 1 > $4
+          )
+          ORDER BY b.id
+          FOR UPDATE OF b
+        `, [rack.id, rack.is_floor_storage ? 0 : rack.levelHeights.length, rack.depthSlots, rack.binsPerLevel]);
+        const removedBinIds = binsToRemove.rows.map((bin) => bin.id);
+        if (removedBinIds.length) {
+          await client.query(
+            'SELECT id FROM stock_balances WHERE bin_id = ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+            [removedBinIds]
+          );
+          const protectedBin = await client.query<{ code: string }>(`
+            SELECT b.code
+            FROM bins b
+            WHERE b.id = ANY($1::uuid[]) AND (
+              EXISTS (SELECT 1 FROM stock_balances sb WHERE sb.bin_id = b.id AND (sb.quantity > 0 OR sb.reserved_quantity > 0)) OR
+              EXISTS (SELECT 1 FROM movement_lines ml WHERE ml.from_bin_id = b.id OR ml.to_bin_id = b.id) OR
+              EXISTS (SELECT 1 FROM in_use_loans loan WHERE loan.original_bin_id = b.id) OR
+              EXISTS (SELECT 1 FROM bin_expectations expected WHERE expected.bin_id = b.id) OR
+              EXISTS (
+                SELECT 1 FROM stock_balances sb
+                JOIN sales_order_allocations allocation ON allocation.stock_balance_id = sb.id
+                WHERE sb.bin_id = b.id
+              ) OR
+              b.merged_into_bin_id IS NOT NULL OR
+              EXISTS (SELECT 1 FROM bins child WHERE child.merged_into_bin_id = b.id)
+            )
+            ORDER BY b.code
+            LIMIT 1
+          `, [removedBinIds]);
+          if (protectedBin.rowCount)
+            throw Object.assign(new Error(`No se puede reducir ${rack.code}: la ubicación ${protectedBin.rows[0].code} tiene stock, historial u otros datos asociados`), { status: 409 });
+          await client.query('DELETE FROM stock_balances WHERE bin_id = ANY($1::uuid[])', [removedBinIds]);
+          await client.query('DELETE FROM bins WHERE id = ANY($1::uuid[])', [removedBinIds]);
+        }
+        if (!rack.is_floor_storage && rack.levelHeights.length < previous.level_count) {
+          await client.query(
+            'DELETE FROM rack_levels WHERE rack_id = $1 AND level_number > $2',
+            [rack.id, rack.levelHeights.length]
+          );
+        }
         await client.query(
           `UPDATE racks SET aisle_id = $1, name = $2, code = $3, map_x = $4, map_y = $5, map_width = $6, map_height = $7, depth_slots = $8
            WHERE id = $9`,

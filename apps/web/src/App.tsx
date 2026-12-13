@@ -1219,14 +1219,32 @@ function RackConfigForm({ rack, onChange, onDelete }: {
     <label>Nombre<input required minLength={2} maxLength={100} value={rack.name} onChange={(event) => onChange('name', event.target.value)} /></label>
     <label>Código<input required pattern="[A-Za-z0-9-]{2,24}" value={rack.code} onChange={(event) => onChange('code', event.target.value.toUpperCase())} /></label>
     {isFloorStorage
-      ? <div className="form-row"><label>Huecos de suelo<input type="number" min={rack.bins_per_level} max={maximumBins} value={rack.bins_per_level} onChange={(event) => onChange('bins_per_level', Number(event.target.value))} /></label><label>Filas de fondo<input type="number" min={rack.depth_slots} max={maximumDepthSlots} value={rack.depth_slots} onChange={(event) => onChange('depth_slots', Number(event.target.value))} /></label></div>
-      : <div className="form-row"><label>Niveles<input type="number" min={rack.level_count} max={maximumLevels} value={rack.level_count} onChange={(event) => onChange('level_count', Number(event.target.value))} /></label><label>Huecos / nivel<input type="number" min={rack.bins_per_level} max={maximumBins} value={rack.bins_per_level} onChange={(event) => onChange('bins_per_level', Number(event.target.value))} /></label></div>}
-    <div className="form-row"><label>Ancho (cm)<input type="number" min={Math.min(220, number(rack.map_width))} max="2000" step="10" value={number(rack.map_width)} onChange={(event) => onChange('map_width', Number(event.target.value))} /><small className="field-help">Mínimo: {Math.min(220, number(rack.map_width))} cm · Máximo: 2000 cm.</small></label><label>Fondo (cm)<input type="number" min={minimumDepth} max="1200" step="10" value={number(rack.map_height)} onChange={(event) => onChange('map_height', Number(event.target.value))} /><small className="field-help">Mínimo: {minimumDepth} cm · Máximo: 1200 cm.</small></label></div>
-    {!isFloorStorage && <><label>Huecos de fondo<input type="number" min={rack.depth_slots} max={maximumDepthSlots} value={rack.depth_slots} onChange={(event) => onChange('depth_slots', Number(event.target.value))} /></label>
-      <div className="rack-level-heights"><strong>Separación vertical de cada nivel</strong><span>Altura total: {totalHeight} cm · máximo 1200 cm</span>{rack.level_heights.map((height, index) => <label key={index}>Nivel {index + 1} (cm)<input type="number" min="30" max="1000" value={number(height)} onChange={(event) => onChange(`height_${index}`, Number(event.target.value))} /></label>)}</div></>}
+      ? <div className="form-row"><label>Huecos de suelo<RackNumberInput min={1} max={maximumBins} value={rack.bins_per_level} onChange={(value) => onChange('bins_per_level', value)} /></label><label>Filas de fondo<RackNumberInput min={1} max={maximumDepthSlots} value={rack.depth_slots} onChange={(value) => onChange('depth_slots', value)} /></label></div>
+      : <div className="form-row"><label>Niveles<RackNumberInput min={1} max={maximumLevels} value={rack.level_count} onChange={(value) => onChange('level_count', value)} /></label><label>Huecos / nivel<RackNumberInput min={1} max={maximumBins} value={rack.bins_per_level} onChange={(value) => onChange('bins_per_level', value)} /></label></div>}
+    <div className="form-row"><label>Ancho (cm)<RackNumberInput min={Math.min(220, number(rack.map_width))} max={2000} step={10} value={number(rack.map_width)} onChange={(value) => onChange('map_width', value)} /><small className="field-help">Mínimo: {Math.min(220, number(rack.map_width))} cm · Máximo: 2000 cm.</small></label><label>Fondo (cm)<RackNumberInput min={minimumDepth} max={1200} step={10} value={number(rack.map_height)} onChange={(value) => onChange('map_height', value)} /><small className="field-help">Mínimo: {minimumDepth} cm · Máximo: 1200 cm.</small></label></div>
+    {!isFloorStorage && <><label>Huecos de fondo<RackNumberInput min={1} max={maximumDepthSlots} value={rack.depth_slots} onChange={(value) => onChange('depth_slots', value)} /></label>
+      <div className="rack-level-heights"><strong>Separación vertical de cada nivel</strong><span>Altura total: {totalHeight} cm · máximo 1200 cm</span>{rack.level_heights.map((height, index) => <label key={index}>Nivel {index + 1} (cm)<RackNumberInput min={30} max={1000} value={number(height)} onChange={(value) => onChange(`height_${index}`, value)} /></label>)}</div></>}
     <small className="rack-config-note">{isFloorStorage ? 'Los huecos de suelo con historial no se pueden reducir ni eliminar.' : 'Los niveles y huecos con historial no se pueden reducir ni eliminar.'}</small>
     <button className="button button-danger full-button" onClick={onDelete}><Archive size={15} /> {isFloorStorage ? 'Eliminar ubicación de suelo' : 'Eliminar estantería'}</button>
   </div>;
+}
+
+function RackNumberInput({ value, onChange, ...inputProps }: {
+  value: number; onChange: (value: number) => void; min: number; max: number; step?: number
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  useEffect(() => setDraft(null), [value]);
+  return <input
+    {...inputProps}
+    type="number"
+    value={draft ?? value}
+    onChange={(event) => setDraft(event.target.value)}
+    onBlur={() => {
+      if (draft !== null && draft.trim() && Number.isFinite(Number(draft)))
+        onChange(Number(draft));
+      setDraft(null);
+    }}
+  />;
 }
 
 function OverviewPage({ overview, movements, sections, canCreateMovement, onNavigate }: {
@@ -2033,7 +2051,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
       }
       if (field === 'level_count') {
         const maximumLevels = Math.max(rack.level_count, Math.min(12, Math.floor(100 / (rack.bins_per_level * rack.depth_slots))));
-        const count = Math.max(rack.level_count, Math.min(maximumLevels, Number(value)));
+        const count = Math.max(1, Math.min(maximumLevels, Math.trunc(Number(value))));
         const totalHeight = calculateRackHeightCm(rack.level_heights.map(number));
         return {
           ...rack, level_count: count,
@@ -2046,12 +2064,13 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
           maxRackBinsForWidth(number(rack.map_width)),
           Math.floor(100 / (rack.level_count * rack.depth_slots))
         ));
-        const binsPerLevel = Math.max(rack.bins_per_level, Math.min(maximumBins, Number(value)));
+        const binsPerLevel = Math.max(1, Math.min(maximumBins, Math.trunc(Number(value))));
         return { ...rack, bins_per_level: binsPerLevel, bin_count: (rack.level_count + (rack.is_floor_storage ? 0 : 1)) * binsPerLevel * rack.depth_slots };
       }
       if (field === 'depth_slots') {
-        const depthSlots = Math.max(rack.depth_slots, Math.min(
-          maxRackDepthSlots(rack.level_count, rack.bins_per_level, number(rack.map_height)), Number(value)
+        const depthSlots = Math.max(1, Math.min(
+          Math.max(rack.depth_slots, maxRackDepthSlots(rack.level_count, rack.bins_per_level, number(rack.map_height))),
+          Math.trunc(Number(value))
         ));
         return { ...rack, depth_slots: depthSlots, bin_count: (rack.level_count + (rack.is_floor_storage ? 0 : 1)) * rack.bins_per_level * depthSlots };
       }
