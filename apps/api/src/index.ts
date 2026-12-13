@@ -1304,7 +1304,7 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
           if (protectedBin.rowCount)
             throw Object.assign(new Error(`No se puede reducir ${rack.code}: la ubicación ${protectedBin.rows[0].code} tiene stock, historial u otros datos asociados`), { status: 409 });
           await client.query('DELETE FROM stock_balances WHERE bin_id = ANY($1::uuid[])', [removedBinIds]);
-          await client.query('DELETE FROM bins WHERE id = ANY($1::uuid[])', [removedBinIds]);
+          await client.query("UPDATE bins SET status = 'deleted' WHERE id = ANY($1::uuid[])", [removedBinIds]);
         }
         if (!rack.is_floor_storage && rack.levelHeights.length < previous.level_count) {
           await client.query(
@@ -1578,7 +1578,7 @@ app.get('/api/locations', async (req, res, next) => {
           GROUP BY named_products.name
         ) contents
       ) box_name ON true
-      WHERE z.warehouse_id = $1 AND b.merged_into_bin_id IS NULL
+      WHERE z.warehouse_id = $1 AND b.merged_into_bin_id IS NULL AND b.status <> 'deleted'
       GROUP BY b.id, box_name.display_name, z.name, a.id, a.code, r.id, r.code, r.name, r.is_floor_storage,
                rl.level_number, z.warehouse_id, w.name
       ORDER BY b.map_y, b.map_x, b.code
@@ -1586,6 +1586,78 @@ app.get('/api/locations', async (req, res, next) => {
     res.json(result.rows);
   } catch (error) {
     next(error);
+  }
+});
+
+app.delete('/api/locations/:id', requireAdmin, async (req, res, next) => {
+  const parsedId = z.string().uuid().safeParse(req.params.id);
+  if (!parsedId.success) return res.status(400).json({ error: 'Identificador de ubicación no válido' });
+  const warehouseId = res.locals.warehouseId as string;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const bin = await client.query<{ id: string; code: string; status: string; merged_into_bin_id: string | null }>(`
+      SELECT b.id, b.code, b.status, b.merged_into_bin_id
+      FROM bins b
+      JOIN rack_levels rl ON rl.id = b.rack_level_id
+      JOIN racks r ON r.id = rl.rack_id
+      JOIN aisles a ON a.id = r.aisle_id
+      JOIN zones z ON z.id = a.zone_id
+      WHERE b.id = $1 AND z.warehouse_id = $2
+      FOR UPDATE OF b
+    `, [parsedId.data, warehouseId]);
+    if (!bin.rowCount || bin.rows[0].status === 'deleted')
+      throw Object.assign(new Error('No se encontró la caja en el almacén activo'), { status: 404 });
+    if (bin.rows[0].merged_into_bin_id)
+      throw Object.assign(new Error('No se puede eliminar una caja que forma parte de otra caja grande'), { status: 409 });
+
+    const affectedBins = await client.query<{ id: string }>(`
+      SELECT b.id
+      FROM bins b
+      WHERE b.id = $1 OR b.merged_into_bin_id = $1
+      ORDER BY b.id
+      FOR UPDATE OF b
+    `, [parsedId.data]);
+    const affectedBinIds = affectedBins.rows.map((affectedBin) => affectedBin.id);
+    await client.query(
+      'SELECT id FROM stock_balances WHERE bin_id = ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+      [affectedBinIds]
+    );
+    const protectedBin = await client.query<{ code: string }>(`
+      SELECT b.code
+      FROM bins b
+      WHERE b.id = ANY($1::uuid[]) AND (
+        EXISTS (SELECT 1 FROM stock_balances sb WHERE sb.bin_id = b.id AND (sb.quantity > 0 OR sb.reserved_quantity > 0)) OR
+        EXISTS (
+          SELECT 1 FROM in_use_loans loan
+          WHERE loan.original_bin_id = b.id AND loan.returned_quantity < loan.quantity
+        ) OR
+        EXISTS (
+          SELECT 1 FROM stock_balances sb
+          JOIN sales_order_allocations allocation ON allocation.stock_balance_id = sb.id
+          JOIN sales_order_lines line ON line.id = allocation.sales_order_line_id
+          JOIN sales_orders order_header ON order_header.id = line.sales_order_id
+          WHERE sb.bin_id = b.id AND order_header.status IN ('pending', 'picking')
+        )
+      )
+      ORDER BY b.code
+      LIMIT 1
+    `, [affectedBinIds]);
+    if (protectedBin.rowCount)
+      throw Object.assign(new Error(`No se puede eliminar la caja ${protectedBin.rows[0].code}: tiene stock, reservas activas o pedidos pendientes`), { status: 409 });
+
+    await client.query('DELETE FROM bin_expectations WHERE bin_id = ANY($1::uuid[])', [affectedBinIds]);
+    await client.query(
+      "UPDATE bins SET status = 'deleted', merged_into_bin_id = NULL, width_units = 1, depth_units = 1 WHERE id = ANY($1::uuid[])",
+      [affectedBinIds]
+    );
+    await client.query('COMMIT');
+    res.status(204).end();
+  } catch (error) {
+    await client.query('ROLLBACK');
+    next(error);
+  } finally {
+    client.release();
   }
 });
 
@@ -1618,6 +1690,7 @@ app.put('/api/locations/:id/expected-content', requireAdmin, async (req, res, ne
       JOIN aisles a ON a.id = r.aisle_id
       JOIN zones z ON z.id = a.zone_id
       WHERE b.id = $1 AND z.warehouse_id = $2 AND b.merged_into_bin_id IS NULL
+        AND b.status <> 'deleted'
       FOR UPDATE OF b
     `, [parsedId.data, warehouseId]);
     if (!bin.rowCount)
@@ -1827,7 +1900,7 @@ app.get('/api/racks', async (req, res, next) => {
       JOIN zones z ON z.id = a.zone_id
       LEFT JOIN LATERAL (
         SELECT count(DISTINCT rl.id) FILTER (WHERE rl.level_number > 0) AS level_count,
-               count(b.id) FILTER (WHERE b.merged_into_bin_id IS NULL) AS bin_count,
+               count(b.id) FILTER (WHERE b.merged_into_bin_id IS NULL AND b.status <> 'deleted') AS bin_count,
                COALESCE((SELECT max(depth_bins.bin_count) FROM (
                  SELECT count(*)::int AS bin_count FROM rack_levels depth_levels
                  JOIN bins depth_locations ON depth_locations.rack_level_id = depth_levels.id
@@ -3554,6 +3627,10 @@ async function start() {
     ));
     await pool.query(readFileSync(
       resolve(apiRoot, 'src/db/migrations/014-depth-wide-bins.sql'),
+      'utf8'
+    ));
+    await pool.query(readFileSync(
+      resolve(apiRoot, 'src/db/migrations/015-deleted-bin-status.sql'),
       'utf8'
     ));
     await pool.query(`

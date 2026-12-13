@@ -1551,11 +1551,12 @@ function FloorAreaCreationForm({ initialWidth, initialHeight, maxWidth, maxHeigh
   </form>;
 }
 
-function Rack3DView({ rack, locations, selected, products, warehouseId, isAdmin, canMoveStock, editing, saving, onBack, onSelect, onMoveStock, onSaveExpected, onChange, onDelete, onSave, onDiscard }: {
+function Rack3DView({ rack, locations, selected, products, warehouseId, isAdmin, canMoveStock, editing, saving, onBack, onSelect, onMoveStock, onDeleteLocation, onSaveExpected, onChange, onDelete, onSave, onDiscard }: {
   rack: Rack; locations: Location[]; selected: Location | null; products: Product[]; warehouseId: string;
   isAdmin: boolean; canMoveStock: boolean; editing: boolean; saving: boolean;
   onBack: () => void; onSelect: (location: Location | null) => void;
   onMoveStock: (location: Location) => void;
+  onDeleteLocation: (location: Location) => void;
   onSaveExpected: (locationId: string, expected: { productId: string; quantity: number }[]) => Promise<boolean>;
   onChange: (field: string, value: string | number) => void;
   onDelete: () => void; onSave: () => void; onDiscard: () => void
@@ -1580,7 +1581,7 @@ function Rack3DView({ rack, locations, selected, products, warehouseId, isAdmin,
     <section className="rack3d-layout">
       <div className="panel rack3d-panel">
         <div className="rack3d-heading"><div><span className="eyebrow">{floorStorage ? 'ALMACENAMIENTO DE SUELO · VISTA 3D' : 'ESTANTERÍA INDUSTRIAL · VISTA 3D'}</span><h2>{rack.name}</h2><p>Selecciona una caja para consultar los productos y su ubicación.</p></div></div>
-        <div className="rack3d-stage"><Suspense fallback={<div className="rack3d-loading">Cargando visor 3D…</div>}><RackViewer3D rack={rack} locations={locations} selectedId={selected?.id ?? null} showLocationLabels={!qrLabelsOpen} onSelectProduct={(_products, location) => {
+        <div className="rack3d-stage"><Suspense fallback={<div className="rack3d-loading">Cargando visor 3D…</div>}><RackViewer3D rack={rack} locations={locations} selectedId={selected?.id ?? null} showAllLocations showLocationLabels={!qrLabelsOpen} onSelectProduct={(_products, location) => {
           onSelect(locations.find((item) => item.id === location.id) ?? null);
         }} /></Suspense></div>
       </div>
@@ -1594,7 +1595,8 @@ function Rack3DView({ rack, locations, selected, products, warehouseId, isAdmin,
             {showExpectedContent && isAdmin && <button className="button button-secondary full-button" onClick={() => setEditingExpectedLocationId(currentBin.id)}><Pencil size={14} /> Editar contenido esperado</button>}
             {showExpectedContent && editingExpectedLocationId === currentBin.id && <ExpectedContentEditor key={currentBin.id} location={currentBin} products={products} onSave={onSaveExpected} onCancel={() => setEditingExpectedLocationId(null)} />}
             {canMoveStock && <button className="button button-primary full-button" disabled={!currentBin.products.some((product) => number(product.quantity) > 0)} onClick={() => onMoveStock(currentBin)}><ArrowLeftRight size={15} /> Mover productos</button>}
-          </> : <div className="location-placeholder"><div className="placeholder-icon"><Package size={21} /></div><h3>{floorStorage ? 'Ubicación de suelo' : 'Estantería completa'}</h3><p>Se muestran las cajas ocupadas. Selecciona una para consultar su contenido.</p><span className="rack3d-unit-pill">{formatNumber(rack.units)} unidades {floorStorage ? 'en esta zona' : 'en esta estantería'}</span></div>}
+            {isAdmin && <button className="button button-danger full-button" disabled={saving} onClick={() => onDeleteLocation(currentBin)}><Trash2 size={15} /> Eliminar caja</button>}
+          </> : <div className="location-placeholder"><div className="placeholder-icon"><Package size={21} /></div><h3>{floorStorage ? 'Ubicación de suelo' : 'Estantería completa'}</h3><p>Se muestran todas las cajas. Selecciona una para consultar su contenido.</p><span className="rack3d-unit-pill">{formatNumber(rack.units)} unidades {floorStorage ? 'en esta zona' : 'en esta estantería'}</span></div>}
       </aside>
     </section>
     {qrLabelsOpen && <QrLabelsModal rack={rack} warehouseId={warehouseId} onClose={() => setQrLabelsOpen(false)} />}
@@ -2327,6 +2329,21 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
     onSelect(null);
   };
 
+  const removeLocation = async (location: Location) => {
+    if (!window.confirm(`¿Eliminar la caja ${location.code}? Debe estar vacía y sin reservas activas. Se conservará su historial. Esta acción no se puede deshacer.`)) return;
+    setSaving(true);
+    try {
+      await request(`/locations/${location.id}`, { method: 'DELETE' });
+      onSelect(null);
+      await onRefresh();
+      onNotify(`Caja ${location.code} eliminada`);
+    } catch (reason) {
+      window.alert(reason instanceof Error ? reason.message : 'No se pudo eliminar la caja');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const activeRacks: Rack[] = editMode ? rackDraft : racks;
   const activeShelfCount = activeRacks.filter((rack) => !rack.is_floor_storage).length;
   const activeFloorAreaCount = activeRacks.filter((rack) => rack.is_floor_storage).length;
@@ -2382,6 +2399,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
     onBack={() => { setSelectedRackId(null); onSelect(null); }}
     onSelect={onSelect}
     onMoveStock={onMoveStock}
+    onDeleteLocation={(location) => void removeLocation(location)}
     onSaveExpected={onSaveExpected}
     onChange={(field, value) => updateRack(selectedRack.id, field, value)}
     onDelete={() => removeRack(selectedRack)}

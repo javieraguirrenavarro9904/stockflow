@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS bins (
   CONSTRAINT bins_merged_children_single_unit CHECK (
     merged_into_bin_id IS NULL OR (width_units = 1 AND depth_units = 1)
   ),
-  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'blocked'))
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'blocked', 'deleted'))
 );
 
 CREATE TABLE IF NOT EXISTS categories (
