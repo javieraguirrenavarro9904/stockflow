@@ -1,5 +1,5 @@
 import { Canvas, useThree } from '@react-three/fiber';
-import { Html, OrbitControls } from '@react-three/drei';
+import { OrbitControls } from '@react-three/drei';
 import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 
@@ -42,6 +42,37 @@ type Props = {
 
 const number = (value: string | number) => Number(value) || 0;
 
+function BinLabel({ text, position, width, height, inUse }: {
+  text: string; position: [number, number, number]; width: number; height: number; inUse: boolean
+}) {
+  const texture = useMemo(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 128;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('No se pudo crear la etiqueta de la caja');
+    context.fillStyle = inUse ? '#fff1d2' : '#fffdf2';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.strokeStyle = inUse ? '#e6c58e' : '#d8c99a';
+    context.lineWidth = 6;
+    context.strokeRect(3, 3, canvas.width - 6, canvas.height - 6);
+    context.fillStyle = inUse ? '#79551f' : '#25362c';
+    context.font = 'bold 34px Arial, sans-serif';
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.fillText(text, canvas.width / 2, canvas.height / 2, canvas.width - 36);
+    const labelTexture = new THREE.CanvasTexture(canvas);
+    labelTexture.colorSpace = THREE.SRGBColorSpace;
+    return labelTexture;
+  }, [inUse, text]);
+  useEffect(() => () => texture.dispose(), [texture]);
+
+  return <mesh position={position} renderOrder={1}>
+    <planeGeometry args={[width, height]} />
+    <meshBasicMaterial map={texture} toneMapped={false} />
+  </mesh>;
+}
+
 function ResizeCamera() {
   const { camera, size } = useThree();
 
@@ -54,7 +85,7 @@ function ResizeCamera() {
   return null;
 }
 
-function RackScene({ rack, locations, selectedId, onSelectProduct, productId, selectableLocationIds, showAllLocations, showLocationLabels = true }: Props) {
+function RackScene({ rack, locations, selectedId, onSelectProduct, productId, selectableLocationIds, showAllLocations, showLocationLabels = false }: Props) {
   const isFloorStorage = rack.is_floor_storage ?? false;
   const width = Math.max(1.6, number(rack.map_width) / 100);
   const depth = Math.max(1, number(rack.map_height) / 100);
@@ -152,7 +183,13 @@ function RackScene({ rack, locations, selectedId, onSelectProduct, productId, se
                 emissiveIntensity={isSelected ? 0.25 : isHighlighted ? 0.12 : 0}
               />
             </mesh>
-            {showLocationLabels && (number(location.quantity) > 0 || location.in_use) && <Html position={[x, boxY + boxHeight / 2 + (isFloor ? 0.04 : beamHeight / 2 + 0.08), z]} center distanceFactor={8} zIndexRange={[10, 0]} style={{ pointerEvents: 'none', whiteSpace: 'nowrap' }}><span className={`rack-bin-name ${location.in_use ? 'in-use' : ''}`}>{location.in_use ? 'EN USO · ' : ''}{location.display_name || location.code}</span></Html>}
+            {showLocationLabels && <BinLabel
+              text={`${location.in_use ? 'EN USO · ' : ''}${location.display_name || location.code}`}
+              position={[x, boxY, z + boxDepth / 2 + 0.002]}
+              width={Math.max(0.06, slotWidth * 0.82)}
+              height={Math.max(0.035, Math.min(boxHeight * 0.28, slotWidth * 0.38))}
+              inUse={location.in_use}
+            />}
           </group>
         );
       })}
