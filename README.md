@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-La aplicación web estará en `http://localhost:5173` y la API en `http://localhost:3001`. La base de datos se inicializa automáticamente con el esquema, las migraciones SQL y los datos de demostración en el primer arranque del volumen. La API también aplica de forma idempotente las migraciones de sesiones, geometría, compras, nombre de ubicaciones, contenido esperado, cajas grandes, alertas, ubicaciones de suelo, catálogos por almacén y artículos en uso al arrancar.
+La aplicación web estará en `http://localhost:5173` y la API en `http://localhost:3001`. La base de datos se inicializa automáticamente con el esquema, las migraciones SQL y los datos de demostración en el primer arranque del volumen. La API también aplica de forma idempotente las migraciones de sesiones, geometría, compras, nombre de ubicaciones, contenido esperado, cajas grandes, alertas, ubicaciones de suelo, zonas abiertas de almacenamiento, catálogos por almacén y artículos en uso al arrancar.
 
 ### Cuentas locales de demostración
 
@@ -139,19 +139,21 @@ El modelo de datos relaciona almacén, zona, pasillo, estantería, nivel y ubica
 
 Cada estantería incluye también ubicaciones de **Suelo**, para registrar productos en el espacio entre el piso y el primer nivel. Se pueden seleccionar desde el visor 3D y usar en movimientos, transferencias y recepciones de compras, igual que las ubicaciones de las baldas. En el visor solo se dibujan cajas de suelo cuando contienen existencias o están reservadas **En uso**.
 
+En el mapa se pueden añadir **zonas de almacenamiento** para artículos que no van en cajas ni se almacenan en el suelo, como mochilas, bombonas o rafias. Cada zona tiene nombre y código propios y una única ubicación de inventario para registrar sus existencias y movimientos.
+
 El catálogo de productos y proveedores pertenece a cada almacén; las categorías se comparten. Los SKU y códigos de barras son únicos dentro de cada almacén. El stock se mantiene por producto, lote y ubicación; los lotes pueden llevar fecha de caducidad. `movements` y `movement_lines` forman el Kardex, y los préstamos `in_use_loans` conservan el saldo devuelto y pendiente para cada artículo en uso.
 
 El administrador puede añadir o eliminar categorías y proveedores desde **Configuración → Categorías y proveedores**. Al borrar una categoría, los productos asociados quedan sin categoría; al borrar un proveedor, sus productos quedan sin proveedor. No se permite eliminar proveedores con pedidos de compra en el historial, para conservar la trazabilidad.
 
 El alta de movimientos se valida en el servidor. La API bloquea los saldos afectados con `SELECT … FOR UPDATE`, selecciona lotes FIFO, comprueba el stock libre y registra cantidades y auditoría en una transacción PostgreSQL. Los movimientos contabilizados son inmutables: cualquier corrección debe ser un nuevo movimiento.
 
-Las sesiones usan tokens aleatorios de corta duración (8 horas); la base conserva solo el SHA-256 del token. Las contraseñas se verifican con `scrypt`, hay limitación de intentos de inicio de sesión y cierre/revocación de sesiones. El administrador puede crear/desactivar empleados, gestionar el catálogo y modificar el plano, además de crear, recibir y cancelar pedidos a proveedores y confirmar salidas. Desde **Configuración → Editar panel empleados** puede activar o desactivar las secciones y tipos de movimiento disponibles; una única configuración se comparte entre todas las cuentas de empleado y se aplica también al registrar movimientos en la API. De inicio se mantienen las secciones actuales y solo se permiten movimientos **En uso** y **Devolución**. Las recepciones y confirmaciones de pedidos, que generan entradas o salidas en el Kardex, quedan reservadas al administrador. Los roles también se verifican en la API, no solo en la interfaz.
+Las sesiones usan tokens aleatorios de corta duración (8 horas); la base conserva solo el SHA-256 del token. Las contraseñas se verifican con `scrypt`, hay limitación de intentos de inicio de sesión y cierre/revocación de sesiones. Cada persona puede actualizar su nombre, correo y contraseña desde **Configuración**. El administrador puede crear, activar, desactivar y eliminar cuentas; no puede eliminar ni desactivar su propia cuenta ni dejar el sistema sin un administrador activo. También puede gestionar el catálogo y modificar el plano, además de crear, recibir y cancelar pedidos a proveedores y confirmar salidas. Desde **Configuración → Editar panel empleados** puede activar o desactivar las secciones y tipos de movimiento disponibles; una única configuración se comparte entre todas las cuentas de empleado y se aplica también al registrar movimientos en la API. De inicio se mantienen las secciones actuales y solo se permiten movimientos **En uso** y **Devolución**. Las recepciones y confirmaciones de pedidos, que generan entradas o salidas en el Kardex, quedan reservadas al administrador. Los roles también se verifican en la API, no solo en la interfaz.
 
 ## API principal
 
 - `GET /api/health`, `GET /api/overview`
-- `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout`, `PATCH /api/auth/password`
-- `GET /api/users`, `POST /api/users`, `PATCH /api/users/:id/active` (administrador)
+- `POST /api/auth/login`, `GET /api/auth/me`, `PUT /api/auth/profile`, `POST /api/auth/logout`, `PATCH /api/auth/password`
+- `GET /api/users`, `POST /api/users`, `PATCH /api/users/:id/active`, `DELETE /api/users/:id` (administrador)
 - `GET /api/products?search=...`, `POST /api/products`, `PATCH /api/products/:id`, `DELETE /api/products/:id`
 - `GET /api/catalog-options`, `POST /api/categories`, `DELETE /api/categories/:id`, `POST /api/suppliers`, `DELETE /api/suppliers/:id` (administrador)
 - `GET /api/map-layout`, `PUT /api/map-layout` (administrador; guarda el plano completo en una transacción SQL)

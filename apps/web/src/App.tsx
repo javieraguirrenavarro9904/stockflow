@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  Activity, Archive, ArrowDownLeft, ArrowLeft, ArrowLeftRight, ArrowUpRight, Bell, Boxes,
+  Activity, Archive, ArrowDownLeft, ArrowLeft, ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bell, Boxes,
   Building2, CalendarClock, Check, ChevronDown, ChevronRight, CircleHelp, ClipboardList,
   Command, Download, LayoutDashboard, Layers, LockKeyhole, LogOut,
   Map, Menu, Moon, Package, Pencil, Plus, Printer, QrCode, Search, Settings2, ShieldCheck, Sparkles,
@@ -46,7 +46,7 @@ type Location = {
   warehouse_id: string; warehouse: string;
   map_x: string | number; map_y: string | number; map_width: string | number; map_height: string | number;
   width_units: number; depth_units: number; slot_position: number; depth_position: number;
-  status: string; in_use: boolean; is_floor_storage: boolean; rack_name: string;
+  status: string; in_use: boolean; is_floor_storage: boolean; storage_type: 'shelf' | 'floor' | 'area'; rack_name: string;
   zone: string; aisle_id: string; aisle: string; rack_id: string; rack: string; level_number: number;
   quantity: string | number; products: { productId: string; sku: string; name: string; quantity: string | number; lot: string | null }[];
   expected_products: ExpectedProduct[];
@@ -55,11 +55,11 @@ type Rack = {
   id: string; aisle_id: string; name: string; code: string;
   map_x: string | number; map_y: string | number; map_width: string | number; map_height: string | number;
   zone: string; aisle: string; level_count: number; bins_per_level: number; depth_slots: number; bin_count: number;
-  level_heights: (string | number)[]; units: string | number; is_floor_storage: boolean;
+  level_heights: (string | number)[]; units: string | number; is_floor_storage: boolean; storage_type: 'shelf' | 'floor' | 'area';
 };
 type UserEntry = AuthUser & { active: boolean; created_at: string };
 type Movement = {
-  id: string; type: string; reference: string | null; products: string;
+  id: string; type: string; reference: string | null; products: string; category: string;
   units: string | number; created_at: string;
 };
 type InUseLoan = {
@@ -168,6 +168,8 @@ function locationSlotPosition(code: string) {
   return /-H(\d+)$/.exec(code)?.[1] ?? code;
 }
 function locationLabel(location: Location) {
+  if (location.storage_type === 'area')
+    return `${location.warehouse} · Zona · ${location.rack_name} · ${location.code}`;
   if (location.is_floor_storage)
     return `${location.warehouse} · Suelo · ${location.rack_name} · ${location.code}`;
   const position = locationSlotPosition(location.code);
@@ -273,6 +275,15 @@ export default function App() {
     setUser((current) => current ? { ...current, theme: result.theme } : current);
   };
 
+  const updateProfile = async (profile: { name: string; email: string; currentPassword: string }) => {
+    const updated = await request<AuthUser>('/auth/profile', {
+      method: 'PUT',
+      body: JSON.stringify(profile)
+    });
+    setUser(updated);
+    return updated;
+  };
+
   const register = async (name: string, email: string, password: string, confirmPassword: string) => {
     const result = await request<{ token: string; user: AuthUser }>('/auth/register', {
       method: 'POST',
@@ -295,10 +306,15 @@ export default function App() {
 
   if (checkingSession) return <div className="auth-loading">Comprobando sesión segura…</div>;
   if (!user) return <LoginPage onLogin={signIn} onRegister={register} />;
-  return <WmsApp user={user} onSignOut={() => void signOut()} onChangeTheme={changeTheme} />;
+  return <WmsApp user={user} onSignOut={() => void signOut()} onChangeTheme={changeTheme} onUpdateProfile={updateProfile} />;
 }
 
-function WmsApp({ user, onSignOut, onChangeTheme }: { user: AuthUser; onSignOut: () => void; onChangeTheme: (theme: ThemePreference) => Promise<void> }) {
+function WmsApp({ user, onSignOut, onChangeTheme, onUpdateProfile }: {
+  user: AuthUser;
+  onSignOut: () => void;
+  onChangeTheme: (theme: ThemePreference) => Promise<void>;
+  onUpdateProfile: (profile: { name: string; email: string; currentPassword: string }) => Promise<AuthUser>;
+}) {
   const isAdmin = user.role === 'admin';
   const [page, setPage] = useState<Page>('overview');
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -469,6 +485,8 @@ function WmsApp({ user, onSignOut, onChangeTheme }: { user: AuthUser; onSignOut:
     const rack = rackId ? racks.find((item) => item.id === rackId) : undefined;
     const location = locationId
       ? locations.find((item) => item.id === locationId)
+      : rack?.storage_type === 'area'
+        ? locations.find((item) => item.rack_id === rack.id)
       : level !== null
         ? locations
         .filter((item) => item.rack_id === rackId && item.level_number === level)
@@ -766,15 +784,26 @@ function WmsApp({ user, onSignOut, onChangeTheme }: { user: AuthUser; onSignOut:
     }
   };
 
-  const toggleEmployee = async (employee: UserEntry) => {
+  const toggleUser = async (entry: UserEntry) => {
     try {
-      await request(`/users/${employee.id}/active`, {
-        method: 'PATCH', body: JSON.stringify({ active: !employee.active })
+      await request(`/users/${entry.id}/active`, {
+        method: 'PATCH', body: JSON.stringify({ active: !entry.active })
       });
       setUsers(await request<UserEntry[]>('/users'));
-      notify(employee.active ? 'Sesión del empleado desactivada' : 'Empleado reactivado');
+      notify(entry.active ? 'Cuenta desactivada' : 'Cuenta reactivada');
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'No se pudo actualizar el empleado');
+      setError(reason instanceof Error ? reason.message : 'No se pudo actualizar la cuenta');
+    }
+  };
+
+  const deleteUser = async (entry: UserEntry) => {
+    if (!window.confirm(`¿Eliminar permanentemente la cuenta de ${entry.name}? Esta acción no se puede deshacer.`)) return;
+    try {
+      await request(`/users/${entry.id}`, { method: 'DELETE' });
+      setUsers(await request<UserEntry[]>('/users'));
+      notify('Cuenta eliminada');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'No se pudo eliminar la cuenta');
     }
   };
 
@@ -915,11 +944,11 @@ function WmsApp({ user, onSignOut, onChangeTheme }: { user: AuthUser; onSignOut:
             catch (reason) { setError(reason instanceof Error ? reason.message : 'No se pudo archivar'); }
           }} />}
           {page === 'map' && warehouseMap && <MapPage products={products} locations={locations} racks={racks} warehouse={warehouseMap} aisles={aisles} selected={selectedLocation} initialRackId={qrRackId} isAdmin={isAdmin} canMoveStock={canMoveStockFromMap} onSelect={setSelectedLocation} onRefresh={refresh} onNotify={notify} onMoveStock={(location) => { setMovementDefaults({ type: isAdmin ? 'transfer' : 'in_use', fromBinId: location.id }); setMovementError(''); setModal('movement'); }} onSaveExpected={saveExpectedContent} onEditingChange={setMapEditing} />}
-          {page === 'movements' && <MovementsPage movements={movements} canCreateMovement={canCreateMovement} onAdd={() => { setMovementDefaults(null); setMovementError(''); setModal('movement'); }} onExport={() => downloadCsv('movimientos.csv', [['Tipo', 'Referencia', 'Productos', 'Unidades', 'Fecha'], ...movements.map((item) => [movementNames[item.type] ?? item.type, item.reference, item.products, item.units, item.created_at])])} />}
+          {page === 'movements' && <MovementsPage movements={movements} canCreateMovement={canCreateMovement} onAdd={() => { setMovementDefaults(null); setMovementError(''); setModal('movement'); }} onExport={() => downloadCsv('movimientos.csv', [['Tipo', 'Referencia', 'Productos', 'Categoría', 'Unidades', 'Fecha'], ...movements.map((item) => [movementNames[item.type] ?? item.type, item.reference, item.products, item.category, item.units, item.created_at])])} />}
           {page === 'purchasing' && <PurchasingPage suggestions={replenishment} orders={purchaseOrders} locations={locations} isAdmin={isAdmin} onCreateOrder={createPurchaseOrders} onReceiveOrder={receivePurchaseOrder} onCancelOrder={cancelPurchaseOrder} />}
           {page === 'salesOrders' && <SalesOrdersPage orders={salesOrders} products={products} locations={locations} isAdmin={isAdmin} onCreateOrder={createSalesOrder} onStartPicking={(id) => changeSalesOrder(id, 'picking')} onFulfill={(id) => changeSalesOrder(id, 'fulfill')} onCancelOrder={(id) => changeSalesOrder(id, 'cancel')} />}
           {page === 'assistant' && <AssistantPage />}
-          {page === 'settings' && <SettingsPage user={user} users={users} categories={categories} suppliers={suppliers} employeeMovementAlerts={employeeMovementAlerts} unreadEmployeeMovementAlerts={unreadEmployeeMovementAlerts} isAdmin={isAdmin} employeePanelConfig={employeePanelConfig} onSaveEmployeePanel={saveEmployeePanel} onAddUser={() => setModal('employee')} onToggleUser={(entry) => void toggleEmployee(entry)} onChangePassword={changePassword} onChangeTheme={onChangeTheme} onCreateCatalogEntry={createCatalogEntry} onDeleteCatalogEntry={deleteCatalogEntry} onMarkEmployeeAlertsRead={() => void markEmployeeAlertsRead()} />}
+          {page === 'settings' && <SettingsPage user={user} users={users} categories={categories} suppliers={suppliers} employeeMovementAlerts={employeeMovementAlerts} unreadEmployeeMovementAlerts={unreadEmployeeMovementAlerts} isAdmin={isAdmin} employeePanelConfig={employeePanelConfig} onSaveEmployeePanel={saveEmployeePanel} onAddUser={() => setModal('employee')} onToggleUser={(entry) => void toggleUser(entry)} onDeleteUser={(entry) => void deleteUser(entry)} onChangePassword={changePassword} onUpdateProfile={onUpdateProfile} onChangeTheme={onChangeTheme} onCreateCatalogEntry={createCatalogEntry} onDeleteCatalogEntry={deleteCatalogEntry} onMarkEmployeeAlertsRead={() => void markEmployeeAlertsRead()} />}
         </div>
       </main>
       {modal && <Modal wide={modal === 'movement' || modal === 'bulkReceipt'} error={modal === 'movement' || modal === 'bulkReceipt' ? movementError : modal === 'product' || modal === 'editProduct' ? productError : ''} title={modal === 'product' ? 'Añadir producto' : modal === 'editProduct' ? 'Editar producto' : modal === 'employee' ? 'Crear cuenta de empleado' : modal === 'warehouse' ? 'Añadir almacén' : modal === 'bulkReceipt' ? 'Entrada masiva desde CSV' : 'Registrar movimiento'} onClose={() => { setModal(null); setEditingProduct(null); setProductError(''); setMovementDefaults(null); setMovementError(''); }}>
@@ -989,11 +1018,13 @@ function LoginPage({ onLogin, onRegister }: {
   </section></main>;
 }
 
-function SettingsPage({ user, users, categories, suppliers, employeeMovementAlerts, unreadEmployeeMovementAlerts, isAdmin, employeePanelConfig, onSaveEmployeePanel, onAddUser, onToggleUser, onChangePassword, onChangeTheme, onCreateCatalogEntry, onDeleteCatalogEntry, onMarkEmployeeAlertsRead }: {
+function SettingsPage({ user, users, categories, suppliers, employeeMovementAlerts, unreadEmployeeMovementAlerts, isAdmin, employeePanelConfig, onSaveEmployeePanel, onAddUser, onToggleUser, onDeleteUser, onChangePassword, onUpdateProfile, onChangeTheme, onCreateCatalogEntry, onDeleteCatalogEntry, onMarkEmployeeAlertsRead }: {
   user: AuthUser; users: UserEntry[]; categories: CatalogOption[]; suppliers: CatalogOption[]; isAdmin: boolean; onAddUser: () => void;
   employeePanelConfig: EmployeePanelConfig; onSaveEmployeePanel: (config: EmployeePanelConfig) => Promise<boolean>;
   employeeMovementAlerts: EmployeeMovementAlert[]; unreadEmployeeMovementAlerts: number;
-  onToggleUser: (user: UserEntry) => void; onChangePassword: (event: FormEvent<HTMLFormElement>) => void;
+  onToggleUser: (user: UserEntry) => void; onDeleteUser: (user: UserEntry) => void;
+  onChangePassword: (event: FormEvent<HTMLFormElement>) => void;
+  onUpdateProfile: (profile: { name: string; email: string; currentPassword: string }) => Promise<AuthUser>;
   onChangeTheme: (theme: ThemePreference) => Promise<void>;
   onCreateCatalogEntry: (kind: 'categories' | 'suppliers', name: string) => Promise<boolean>;
   onDeleteCatalogEntry: (kind: 'categories' | 'suppliers', entry: CatalogOption) => Promise<boolean>;
@@ -1002,6 +1033,36 @@ function SettingsPage({ user, users, categories, suppliers, employeeMovementAler
   const [editingEmployeePanel, setEditingEmployeePanel] = useState(false);
   const [savingTheme, setSavingTheme] = useState(false);
   const [themeError, setThemeError] = useState('');
+  const [profileName, setProfileName] = useState(user.name);
+  const [profileEmail, setProfileEmail] = useState(user.email);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [profileSaved, setProfileSaved] = useState(false);
+  useEffect(() => {
+    setProfileName(user.name);
+    setProfileEmail(user.email);
+  }, [user.name, user.email]);
+  const submitProfile = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    setSavingProfile(true);
+    setProfileError('');
+    setProfileSaved(false);
+    try {
+      await onUpdateProfile({
+        name: profileName,
+        email: profileEmail,
+        currentPassword: String(form.get('profileCurrentPassword') ?? '')
+      });
+      formElement.reset();
+      setProfileSaved(true);
+    } catch (reason) {
+      setProfileError(reason instanceof Error ? reason.message : 'No se pudieron guardar los datos de la cuenta');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
   const updateTheme = async (theme: ThemePreference) => {
     if (theme === user.theme || savingTheme) return;
     setSavingTheme(true);
@@ -1019,6 +1080,15 @@ function SettingsPage({ user, users, categories, suppliers, employeeMovementAler
     <div className="settings-grid">
       <section className="panel settings-account"><div className="panel-heading"><div><h2>Sesión actual</h2><p>Acceso personal protegido por contraseña</p></div><span className={`role-chip ${user.role}`}>{isAdmin ? 'ADMINISTRADOR' : 'EMPLEADO'}</span></div>
         <div className="settings-user"><div className="settings-avatar">{initials(user.name)}</div><div><strong>{user.name}</strong><span>{user.email}</span></div><ShieldCheck size={18} /></div>
+        <form className="form-grid profile-form" onSubmit={(event) => void submitProfile(event)}>
+          <div className="settings-section-title"><Users size={16} /><strong>Datos de la cuenta</strong></div>
+          <label>Nombre<input required minLength={2} maxLength={120} value={profileName} onChange={(event) => setProfileName(event.target.value)} /></label>
+          <label>Correo electrónico<input required type="email" maxLength={254} value={profileEmail} onChange={(event) => setProfileEmail(event.target.value)} /></label>
+          <label>Confirma con tu contraseña actual<input name="profileCurrentPassword" type="password" required autoComplete="current-password" /></label>
+          {profileError && <p className="form-error" role="alert">{profileError}</p>}
+          {profileSaved && <p className="profile-saved" role="status">Datos de la cuenta actualizados.</p>}
+          <div className="settings-form-actions"><button className="button button-primary" disabled={savingProfile}><Check size={15} />{savingProfile ? 'Guardando…' : 'Guardar datos'}</button></div>
+        </form>
         <div className="settings-theme">
           <div className="settings-section-title"><Sun size={16} /><strong>Apariencia</strong></div>
           <p>Elige el tema de tu cuenta. Solo cambia tu propia vista.</p>
@@ -1034,8 +1104,8 @@ function SettingsPage({ user, users, categories, suppliers, employeeMovementAler
           <div className="settings-form-actions"><button className="button button-primary"><Check size={15} /> Actualizar contraseña</button></div>
         </form>
       </section>
-      {isAdmin && <section className="panel team-panel"><div className="panel-heading"><div><h2>Equipo del almacén</h2><p>Crea y administra cuentas de empleado.</p></div><button className="button button-primary" onClick={onAddUser}><UserPlus size={15} /> Añadir empleado</button></div>
-        <div className="team-list">{users.map((entry) => <div className="team-row" key={entry.id}><div className={`settings-avatar small ${entry.role}`}>{initials(entry.name)}</div><div className="team-user"><strong>{entry.name}</strong><span>{entry.email}</span></div><span className={`team-role ${entry.role}`}>{entry.role === 'admin' ? 'Admin' : 'Empleado'}</span><span className={`team-status ${entry.active ? 'active' : 'inactive'}`}>{entry.active ? 'Activo' : 'Inactivo'}</span>{entry.role === 'employee' && <button className={`button ${entry.active ? 'button-secondary' : 'button-primary'} team-toggle`} onClick={() => onToggleUser(entry)}>{entry.active ? 'Desactivar' : 'Activar'}</button>}</div>)}
+      {isAdmin && <section className="panel team-panel"><div className="panel-heading"><div><h2>Equipo del almacén</h2><p>Administra las cuentas y sus accesos.</p></div><button className="button button-primary" onClick={onAddUser}><UserPlus size={15} /> Añadir empleado</button></div>
+        <div className="team-list">{users.map((entry) => <div className="team-row" key={entry.id}><div className={`settings-avatar small ${entry.role}`}>{initials(entry.name)}</div><div className="team-user"><strong>{entry.name}</strong><span>{entry.email}</span></div><span className={`team-role ${entry.role}`}>{entry.role === 'admin' ? 'Admin' : 'Empleado'}</span><span className={`team-status ${entry.active ? 'active' : 'inactive'}`}>{entry.active ? 'Activo' : 'Inactivo'}</span>{entry.id !== user.id && <><button className={`button ${entry.active ? 'button-secondary' : 'button-primary'} team-toggle`} onClick={() => onToggleUser(entry)}>{entry.active ? 'Desactivar' : 'Activar'}</button><button className="button button-danger team-delete" aria-label={`Eliminar cuenta de ${entry.name}`} title={`Eliminar cuenta de ${entry.name}`} onClick={() => onDeleteUser(entry)}><Trash2 size={13} /> Eliminar</button></>}</div>)}
           {!users.length && <div className="table-empty">Cargando usuarios…</div>}</div>
         <div className="team-footnote"><ShieldCheck size={14} /> Desactivar una cuenta cierra también las sesiones abiertas.</div>
       </section>}
@@ -1206,6 +1276,7 @@ function RackConfigForm({ rack, onChange, onDelete }: {
   rack: Rack; onChange: (field: string, value: string | number) => void; onDelete: () => void
 }) {
   const isFloorStorage = rack.is_floor_storage;
+  const isStorageArea = rack.storage_type === 'area';
   const locationLevels = Math.max(1, rack.level_count);
   const maximumBins = Math.max(rack.bins_per_level, Math.min(
     maxRackBinsForWidth(number(rack.map_width)),
@@ -1218,14 +1289,16 @@ function RackConfigForm({ rack, onChange, onDelete }: {
   return <div className="rack-config-form">
     <label>Nombre<input required minLength={2} maxLength={100} value={rack.name} onChange={(event) => onChange('name', event.target.value)} /></label>
     <label>Código<input required pattern="[A-Za-z0-9-]{2,24}" value={rack.code} onChange={(event) => onChange('code', event.target.value.toUpperCase())} /></label>
-    {isFloorStorage
+    {isStorageArea
+      ? <div className="form-hint">Esta zona mantiene una única ubicación de inventario.</div>
+      : isFloorStorage
       ? <div className="form-row"><label>Huecos de suelo<RackNumberInput min={1} max={maximumBins} value={rack.bins_per_level} onChange={(value) => onChange('bins_per_level', value)} /></label><label>Filas de fondo<RackNumberInput min={1} max={maximumDepthSlots} value={rack.depth_slots} onChange={(value) => onChange('depth_slots', value)} /></label></div>
       : <div className="form-row"><label>Niveles<RackNumberInput min={1} max={maximumLevels} value={rack.level_count} onChange={(value) => onChange('level_count', value)} /></label><label>Huecos / nivel<RackNumberInput min={1} max={maximumBins} value={rack.bins_per_level} onChange={(value) => onChange('bins_per_level', value)} /></label></div>}
     <div className="form-row"><label>Ancho (cm)<RackNumberInput min={Math.min(220, number(rack.map_width))} max={2000} step={10} value={number(rack.map_width)} onChange={(value) => onChange('map_width', value)} /><small className="field-help">Mínimo: {Math.min(220, number(rack.map_width))} cm · Máximo: 2000 cm.</small></label><label>Fondo (cm)<RackNumberInput min={minimumDepth} max={1200} step={10} value={number(rack.map_height)} onChange={(value) => onChange('map_height', value)} /><small className="field-help">Mínimo: {minimumDepth} cm · Máximo: 1200 cm.</small></label></div>
-    {!isFloorStorage && <><label>Huecos de fondo<RackNumberInput min={1} max={maximumDepthSlots} value={rack.depth_slots} onChange={(value) => onChange('depth_slots', value)} /></label>
+    {!isFloorStorage && !isStorageArea && <><label>Huecos de fondo<RackNumberInput min={1} max={maximumDepthSlots} value={rack.depth_slots} onChange={(value) => onChange('depth_slots', value)} /></label>
       <div className="rack-level-heights"><strong>Separación vertical de cada nivel</strong><span>Altura total: {totalHeight} cm · máximo 1200 cm</span>{rack.level_heights.map((height, index) => <label key={index}>Nivel {index + 1} (cm)<RackNumberInput min={30} max={1000} value={number(height)} onChange={(value) => onChange(`height_${index}`, value)} /></label>)}</div></>}
-    <small className="rack-config-note">{isFloorStorage ? 'Los huecos de suelo con historial no se pueden reducir ni eliminar.' : 'Los niveles y huecos con historial no se pueden reducir ni eliminar.'}</small>
-    <button className="button button-danger full-button" onClick={onDelete}><Archive size={15} /> {isFloorStorage ? 'Eliminar ubicación de suelo' : 'Eliminar estantería'}</button>
+    <small className="rack-config-note">{isStorageArea ? 'Las zonas con historial no se pueden eliminar.' : isFloorStorage ? 'Los huecos de suelo con historial no se pueden reducir ni eliminar.' : 'Los niveles y huecos con historial no se pueden reducir ni eliminar.'}</small>
+    <button className="button button-danger full-button" onClick={onDelete}><Archive size={15} /> {isStorageArea ? 'Eliminar zona' : isFloorStorage ? 'Eliminar ubicación de suelo' : 'Eliminar estantería'}</button>
   </div>;
 }
 
@@ -1292,23 +1365,43 @@ function StatCard({ label, value, note, icon, tone, alert }: { label: string; va
 
 function MovementTable({ movements }: { movements: Movement[] }) {
   if (!movements.length) return <div className="table-empty">Aún no hay movimientos registrados.</div>;
-  return <div className="table-wrap"><table><thead><tr><th>TIPO</th><th>REFERENCIA / PRODUCTO</th><th>UNIDADES</th><th>FECHA</th></tr></thead><tbody>
+  return <div className="table-wrap"><table><thead><tr><th>TIPO</th><th>REFERENCIA / PRODUCTO</th><th>CATEGORÍA</th><th>UNIDADES</th><th>FECHA</th></tr></thead><tbody>
     {movements.map((m) => {
       const incoming = m.type === 'receipt' || m.type === 'return';
       const outgoing = m.type === 'dispatch' || m.type === 'in_use';
-      return <tr key={m.id}><td><span className={`movement-type ${incoming ? 'incoming' : outgoing ? 'outgoing' : 'neutral'}`}>{incoming ? <ArrowDownLeft size={14} /> : outgoing ? <ArrowUpRight size={14} /> : <ArrowLeftRight size={14} />}{movementNames[m.type] ?? m.type}</span></td><td><strong className="table-primary">{m.reference || m.products}</strong><span className="table-secondary">{m.reference ? m.products : `ID ${m.id.slice(0, 8)}`}</span></td><td className="unit-value">{incoming ? '+' : outgoing ? '−' : ''}{formatNumber(m.units)}</td><td className="date-value">{formatDate(m.created_at)}</td></tr>;
+      return <tr key={m.id}><td><span className={`movement-type ${incoming ? 'incoming' : outgoing ? 'outgoing' : 'neutral'}`}>{incoming ? <ArrowDownLeft size={14} /> : outgoing ? <ArrowUpRight size={14} /> : <ArrowLeftRight size={14} />}{movementNames[m.type] ?? m.type}</span></td><td><strong className="table-primary">{m.reference || m.products}</strong><span className="table-secondary">{m.reference ? m.products : `ID ${m.id.slice(0, 8)}`}</span></td><td>{m.category || 'Sin categoría'}</td><td className="unit-value">{incoming ? '+' : outgoing ? '−' : ''}{formatNumber(m.units)}</td><td className="date-value">{formatDate(m.created_at)}</td></tr>;
     })}
   </tbody></table></div>;
 }
 
 function InventoryPage({ products, locations, search, isAdmin, canCreateMovement, onAdd, onBulkReceipt, onEdit, onMovement, onDelete }: { products: Product[]; locations: Location[]; search: string; isAdmin: boolean; canCreateMovement: boolean; onAdd: () => void; onBulkReceipt: () => void; onEdit: (product: Product) => void; onMovement: () => void; onDelete: (id: string) => void }) {
   const [filter, setFilter] = useState('Todos');
-  const filtered = products.filter((p) => filter === 'Todos' || (filter === 'Stock bajo' ? number(p.stock) - number(p.reserved) <= number(p.min_stock) : filter === 'En stock' ? number(p.stock) - number(p.reserved) > number(p.min_stock) : true));
+  const [sort, setSort] = useState<{ field: 'name' | 'category' | 'sku' | 'stock' | 'status'; direction: 'asc' | 'desc' }>({ field: 'name', direction: 'asc' });
+  const filtered = products.filter((p) => filter === 'Todos' || (filter === 'Stock bajo' ? number(p.stock) - number(p.reserved) <= number(p.min_stock) : filter === 'En stock' ? number(p.stock) - number(p.reserved) > number(p.min_stock) : true))
+    .sort((left, right) => {
+      const direction = sort.direction === 'asc' ? 1 : -1;
+      if (sort.field === 'stock')
+        return direction * ((number(left.stock) - number(left.reserved)) - (number(right.stock) - number(right.reserved)));
+      const value = (product: Product) => {
+        if (sort.field === 'name') return product.name;
+        if (sort.field === 'category') return product.category ?? '';
+        if (sort.field === 'sku') return `${product.sku} ${product.barcode ?? ''}`;
+        return number(product.stock) - number(product.reserved) <= number(product.min_stock) ? 'Stock bajo' : 'En stock';
+      };
+      return direction * value(left).localeCompare(value(right), 'es', { sensitivity: 'base', numeric: true });
+    });
+  const selectSort = (field: typeof sort.field) => setSort((current) => ({
+    field,
+    direction: current.field === field && current.direction === 'asc' ? 'desc' : 'asc'
+  }));
+  const sortHeader = (label: string, field: typeof sort.field) => <th aria-sort={sort.field === field ? sort.direction === 'asc' ? 'ascending' : 'descending' : 'none'}>
+    <button className="inventory-sort" onClick={() => selectSort(field)}>{label}<ArrowUpDown size={12} aria-hidden="true" /></button>
+  </th>;
   return <>
     <PageIntro eyebrow="CONTROL DE EXISTENCIAS" title="Inventario" description="Consulta el catálogo propio de este almacén, sus existencias y alertas de reposición." actions={<>{canCreateMovement && <button className="button button-secondary" onClick={onMovement}><ArrowLeftRight size={16} /> Movimiento</button>}{isAdmin && <><button className="button button-secondary" onClick={onBulkReceipt}><Upload size={15} /> Carga masiva CSV</button><button className="button button-primary" onClick={onAdd}><Plus size={17} /> Añadir producto</button></>}</>} />
     <section className="panel inventory-panel">
       <div className="inventory-toolbar"><div className="filter-tabs">{['Todos', 'En stock', 'Stock bajo'].map((f) => <button key={f} className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>{f}{f === 'Stock bajo' && <span className="filter-count">{products.filter((p) => number(p.stock) - number(p.reserved) <= number(p.min_stock)).length}</span>}</button>)}</div><div className="inventory-tools"><span>{search ? `${filtered.length} resultados` : `${filtered.length} productos`}</span><button className="icon-button" aria-label="Descargar inventario" title="Descargar CSV" onClick={() => downloadCsv('inventario.csv', [['SKU', 'Producto', 'Categoría', 'Proveedor', 'Stock', 'Reservado', 'Mínimo', 'Ubicación'], ...filtered.map((p) => [p.sku, p.name, p.category, p.supplier, p.stock, p.reserved, p.min_stock, locations.find((bin) => bin.products.some((stock) => stock.productId === p.id))?.code ?? ''])])}><Download size={17} /></button></div></div>
-      <div className="table-wrap inventory-table"><table><thead><tr><th>PRODUCTO</th><th>CATEGORÍA</th><th>SKU / CÓDIGO</th><th>STOCK DISPONIBLE</th><th>ESTADO</th><th /></tr></thead><tbody>
+      <div className="table-wrap inventory-table"><table><thead><tr>{sortHeader('PRODUCTO', 'name')}{sortHeader('CATEGORÍA', 'category')}{sortHeader('SKU / CÓDIGO', 'sku')}{sortHeader('STOCK DISPONIBLE', 'stock')}{sortHeader('ESTADO', 'status')}<th /></tr></thead><tbody>
         {filtered.map((p, index) => {
           const low = number(p.stock) - number(p.reserved) <= number(p.min_stock);
           return <tr key={p.id}><td><div className="product-cell"><div className={`product-thumb thumb-${index % 5}`}><Package size={18} /></div><span><strong>{p.name}</strong><small>{p.supplier ?? 'Sin proveedor'}</small></span></div></td><td><span className="category-chip">{p.category ?? 'Sin categoría'}</span></td><td><strong className="sku-text">{p.sku}</strong><small className="barcode-text">{p.barcode ?? '—'}</small></td><td><strong className="stock-number">{formatNumber(number(p.stock) - number(p.reserved))}</strong><small className="barcode-text">Mín. {formatNumber(p.min_stock)} {p.unit_of_measure}</small></td><td><span className={`stock-status ${low ? 'low' : 'healthy'}`}><i />{low ? 'Stock bajo' : 'En stock'}</span></td><td>{isAdmin && <div className="row-actions"><button className="row-menu" title="Editar producto" aria-label={`Editar ${p.name}`} onClick={() => onEdit(p)}><Pencil size={14} /></button><button className="row-menu archive-action" title="Archivar producto" aria-label={`Archivar ${p.name}`} onClick={() => onDelete(p.id)}><Archive size={14} /></button></div>}</td></tr>;
@@ -1548,6 +1641,49 @@ function FloorAreaCreationForm({ initialWidth, initialHeight, maxWidth, maxHeigh
     </div>
     {dimensionError && <small className="rack-form-error">{dimensionError}</small>}
     <div className="form-actions"><button type="button" className="button button-secondary" onClick={onCancel}>Cancelar</button><button className="button button-primary"><Package size={15} /> Crear ubicación de suelo</button></div>
+  </form>;
+}
+
+function StorageAreaCreationForm({ initialWidth, initialHeight, maxWidth, maxHeight, existingCodes, onSubmit, onCancel }: {
+  initialWidth: number; initialHeight: number; maxWidth: number; maxHeight: number;
+  existingCodes: string[]; onSubmit: (values: { name: string; code: string; width: number; height: number }) => void; onCancel: () => void
+}) {
+  const [code, setCode] = useState(() => {
+    let suffix = 1;
+    let candidate = 'Z-01';
+    while (existingCodes.some((existingCode) => existingCode.toUpperCase() === candidate)) {
+      suffix += 1;
+      candidate = `Z-${String(suffix).padStart(2, '0')}`;
+    }
+    return candidate;
+  });
+  const [codeError, setCodeError] = useState('');
+  return <form className="rack-wizard-form" onSubmit={(event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const areaCode = String(form.get('code')).trim().toUpperCase();
+    if (existingCodes.some((existingCode) => existingCode.toUpperCase() === areaCode)) {
+      setCodeError('Ya existe una ubicación con este código.');
+      return;
+    }
+    onSubmit({
+      name: String(form.get('name')).trim(),
+      code: areaCode,
+      width: Number(form.get('width')),
+      height: Number(form.get('height'))
+    });
+  }}>
+    <p className="form-hint">Crea una ubicación para artículos que se guardan en una zona abierta, sin caja ni estantería.</p>
+    <div className="form-row">
+      <label>Nombre de la zona<input name="name" required minLength={2} maxLength={100} placeholder="Ej. Mochilas y bombonas" /></label>
+      <label>Código<input name="code" required pattern="[A-Za-z0-9-]{2,24}" value={code} onChange={(event) => { setCode(event.target.value.toUpperCase()); setCodeError(''); }} />{codeError && <small className="rack-form-error">{codeError}</small>}</label>
+    </div>
+    <div className="form-row">
+      <label>Ancho (cm)<input name="width" type="number" min="160" max={maxWidth} step="10" defaultValue={initialWidth} required /></label>
+      <label>Fondo (cm)<input name="height" type="number" min="130" max={maxHeight} step="10" defaultValue={initialHeight} required /></label>
+    </div>
+    <div className="form-hint">La zona tendrá una única ubicación de inventario, identificada con su código.</div>
+    <div className="form-actions"><button type="button" className="button button-secondary" onClick={onCancel}>Cancelar</button><button className="button button-primary"><Package size={15} /> Crear zona</button></div>
   </form>;
 }
 
@@ -1849,7 +1985,7 @@ export function LegacyMapPage({ locations, racks, selected, isAdmin, onSelect, o
   const zoomedHeight = Math.round(canvasHeight * zoom);
 
   return <>
-    <PageIntro eyebrow="LAYOUT Y UBICACIONES" title="Mapa del almacén" description="Arrastra estanterías al plano, colócalas y configura sus niveles y ubicaciones." actions={<><button className="button button-secondary" onClick={() => downloadCsv('ubicaciones.csv', [['Ubicación', 'Zona', 'Pasillo', 'Estantería', 'Nivel', 'Unidades'], ...locations.map((location) => [location.code, location.zone, location.aisle, location.rack, location.level_number === 0 ? 'Suelo' : location.level_number, location.quantity])])}><Download size={16} /> Exportar CSV</button>{isAdmin && (editMode ? <><button className="button button-secondary" onClick={() => { setEditMode(false); setRackDraft(Object.fromEntries(racks.map((rack) => [rack.id, { x: number(rack.map_x), y: number(rack.map_y) }]))); }}>Cancelar</button><button className="button button-primary" disabled={saving} onClick={() => void saveLayout()}><Check size={16} /> {saving ? 'Guardando…' : 'Guardar plano'}</button></> : <button className="button button-primary" onClick={() => setEditMode(true)}><Pencil size={15} /> Editar plano</button>)}</>} />
+    <PageIntro eyebrow="LAYOUT Y UBICACIONES" title="Mapa del almacén" description="Configura estanterías, ubicaciones de suelo y zonas abiertas de almacenamiento." actions={<><button className="button button-secondary" onClick={() => downloadCsv('ubicaciones.csv', [['Ubicación', 'Zona', 'Pasillo', 'Estantería', 'Nivel', 'Unidades'], ...locations.map((location) => [location.code, location.zone, location.aisle, location.rack_name, location.storage_type === 'area' ? 'Zona' : location.level_number === 0 ? 'Suelo' : location.level_number, location.quantity])])}><Download size={16} /> Exportar CSV</button>{isAdmin && (editMode ? <><button className="button button-secondary" onClick={() => { setEditMode(false); setRackDraft(Object.fromEntries(racks.map((rack) => [rack.id, { x: number(rack.map_x), y: number(rack.map_y) }]))); }}>Cancelar</button><button className="button button-primary" disabled={saving} onClick={() => void saveLayout()}><Check size={16} /> {saving ? 'Guardando…' : 'Guardar plano'}</button></> : <button className="button button-primary" onClick={() => setEditMode(true)}><Pencil size={15} /> Editar plano</button>)}</>} />
     <div className="map-summary"><div className="map-summary-item"><span className="map-dot occupied" />Ubicaciones ocupadas <strong>{occupied}</strong></div><div className="map-summary-item"><span className="map-dot in-use" />En uso <strong>{inUse}</strong></div><div className="map-summary-item"><span className="map-dot available" />Vacías <strong>{available}</strong></div><div className="map-summary-item"><Layers size={14} />Estanterías <strong>{racks.length}</strong></div><div className="map-summary-spacer" /><div className="map-floor"><Building2 size={15} /> Madrid · Planta principal</div></div>
     <div className="map-layout">
       {isAdmin && editMode && <aside className="map-toolbox panel"><span className="eyebrow">ELEMENTOS</span><h3>Plano del almacén</h3><div className="map-tool-hint">Arrastra una estantería y suéltala donde quieras en el plano.</div><div className="rack-template" draggable onDragStart={(event) => event.dataTransfer.setData('application/stockflow-rack', 'new')}><div className="rack-template-icon"><Layers size={19} /></div><span><strong>Estantería</strong><small>3 niveles · 4 ubicaciones</small></span><Plus size={16} /></div><div className="map-tool-note"><ShieldCheck size={14} /> Las posiciones se guardan en la base de datos.</div></aside>}
@@ -1891,7 +2027,7 @@ export function LegacyMapPage({ locations, racks, selected, isAdmin, onSelect, o
             </div><button className="button button-primary full-button" disabled={!selected.products.length} onClick={() => onMoveStock(selected)}><ArrowLeftRight size={16} /> Mover stock</button>
           </div>}
         </> : selected ? <><div className="location-heading"><div><span className="eyebrow">DETALLE DE UBICACIÓN</span><h2>{selected.code}</h2></div><button className="icon-button" aria-label="Cerrar detalle" onClick={() => onSelect(null)}><X size={17} /></button></div>
-          <div className="location-path"><Map size={15} />{selected.zone} <ChevronRight size={13} /> Pasillo {selected.aisle} <ChevronRight size={13} /> {selected.level_number === 0 ? 'Suelo' : `Nivel ${selected.level_number}`}</div>
+          <div className="location-path"><Map size={15} />{selected.zone} <ChevronRight size={13} /> Pasillo {selected.aisle} <ChevronRight size={13} /> {selected.storage_type === 'area' ? `Zona · ${selected.rack_name}` : selected.level_number === 0 ? 'Suelo' : `Nivel ${selected.level_number}`}</div>
           <div className="location-stats"><div><span>Unidades</span><strong>{formatNumber(selected.quantity)}</strong></div><div><span>Capacidad</span><strong>{selected.capacity ? `${formatNumber(selected.capacity)} uds.` : 'Sin límite'}</strong></div></div>
           {selected.in_use && <div className="in-use-location-notice">En uso: ubicación reservada; las devoluciones deben volver aquí.</div>}
           <div className="occupancy-label"><span>Ocupación</span><strong>{selected.in_use ? 'En uso' : selected.capacity ? `${Math.min(100, Math.round(number(selected.quantity) / number(selected.capacity) * 100))}%` : number(selected.quantity) > 0 ? 'En uso' : 'Vacía'}</strong></div>
@@ -1922,6 +2058,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
   const [warehouseDraft, setWarehouseDraft] = useState(warehouse);
   const [rackWizard, setRackWizard] = useState<{ aisleId: string; x: number; y: number } | null>(null);
   const [floorAreaWizard, setFloorAreaWizard] = useState<{ aisleId: string; x: number; y: number } | null>(null);
+  const [storageAreaWizard, setStorageAreaWizard] = useState<{ aisleId: string; x: number; y: number } | null>(null);
   const [structures, setStructures] = useState<WarehouseStructure[]>(warehouse.map_structures ?? []);
   const [structureDraft, setStructureDraft] = useState<WarehouseStructure[]>(warehouse.map_structures ?? []);
   const [drawingStructureType, setDrawingStructureType] = useState<WarehouseStructure['type'] | null>(null);
@@ -2112,6 +2249,21 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
     });
   };
 
+  const openStorageAreaWizard = () => {
+    const aisle = aisles[0];
+    if (!aisle) {
+      window.alert('No hay una zona de almacenamiento configurada para crear áreas.');
+      return;
+    }
+    const width = Math.min(240, canvasWidth);
+    const height = Math.min(180, canvasHeight);
+    setStorageAreaWizard({
+      aisleId: aisle.id,
+      x: Math.max(0, Math.round((canvasWidth - width) / 2 / MAP_GRID_SIZE) * MAP_GRID_SIZE),
+      y: Math.max(0, Math.round((canvasHeight - height) / 2 / MAP_GRID_SIZE) * MAP_GRID_SIZE)
+    });
+  };
+
   const savePerimeter = (
     points: WarehousePoint[],
     message = 'Perímetro actualizado; guarda el plano para aplicarlo al almacén',
@@ -2249,7 +2401,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
       map_width: width, map_height: height, level_count: values.levelHeights.length,
       bins_per_level: values.binsPerLevel, depth_slots: values.depthSlots,
       bin_count: (values.levelHeights.length + 1) * values.binsPerLevel * values.depthSlots,
-      level_heights: values.levelHeights, units: 0, is_floor_storage: false
+      level_heights: values.levelHeights, units: 0, is_floor_storage: false, storage_type: 'shelf'
     };
     if (!isRackWithinPerimeter({
       x: number(rack.map_x), y: number(rack.map_y),
@@ -2301,7 +2453,8 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
       bin_count: values.binsPerLevel * values.depthSlots,
       level_heights: [100],
       units: 0,
-      is_floor_storage: true
+      is_floor_storage: true,
+      storage_type: 'floor'
     };
     const bounds = {
       x: number(rack.map_x), y: number(rack.map_y),
@@ -2321,8 +2474,59 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
     onSelect(null);
   };
 
+  const createStorageAreaDraft = (values: { name: string; code: string; width: number; height: number }) => {
+    const aisle = aisles.find((item) => item.id === storageAreaWizard?.aisleId);
+    if (!aisle || !storageAreaWizard) {
+      window.alert('No se pudo asignar la zona al almacén.');
+      return;
+    }
+    const code = values.code.trim().toUpperCase();
+    if (rackDraft.some((rack) => rack.code.toUpperCase() === code)) {
+      window.alert('Ya existe una ubicación con ese código.');
+      return;
+    }
+    const width = Math.min(values.width, number(warehouseDraft.map_width));
+    const height = Math.min(values.height, number(warehouseDraft.map_height));
+    const rack: Rack = {
+      id: `draft-area-${Date.now()}`,
+      aisle_id: aisle.id,
+      aisle: aisle.code,
+      zone: aisle.zone,
+      name: values.name.trim(),
+      code,
+      map_x: Math.max(0, Math.min(storageAreaWizard.x, number(warehouseDraft.map_width) - width)),
+      map_y: Math.max(0, Math.min(storageAreaWizard.y, number(warehouseDraft.map_height) - height)),
+      map_width: width,
+      map_height: height,
+      level_count: 0,
+      bins_per_level: 1,
+      depth_slots: 1,
+      bin_count: 1,
+      level_heights: [100],
+      units: 0,
+      is_floor_storage: false,
+      storage_type: 'area'
+    };
+    const bounds = {
+      x: number(rack.map_x), y: number(rack.map_y),
+      width: number(rack.map_width), height: number(rack.map_height)
+    };
+    if (!isRackWithinPerimeter(bounds, perimeter)) {
+      window.alert('La zona debe quedar dentro del perímetro del almacén.');
+      return;
+    }
+    if (rackOverlapsStructures(bounds, structureDraft)) {
+      window.alert('La zona no puede solaparse con una pared o puerta.');
+      return;
+    }
+    setRackDraft((current) => [...current, rack]);
+    setSelectedRackId(rack.id);
+    setStorageAreaWizard(null);
+    onSelect(null);
+  };
+
   const removeRack = (rack: Rack) => {
-    const itemName = rack.is_floor_storage ? 'la ubicación de suelo' : 'la estantería';
+    const itemName = rack.storage_type === 'area' ? 'la zona de almacenamiento' : rack.is_floor_storage ? 'la ubicación de suelo' : 'la estantería';
     if (!window.confirm(`¿Eliminar permanentemente ${itemName} ${rack.code}? Al guardar se borrarán también sus movimientos históricos y referencias de ubicación en pedidos. No se puede deshacer. Debe estar sin stock, reservas ni artículos En uso pendientes.`)) return;
     setRackDraft((current) => current.filter((item) => item.id !== rack.id));
     setSelectedRackId(null);
@@ -2345,8 +2549,10 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
   };
 
   const activeRacks: Rack[] = editMode ? rackDraft : racks;
-  const activeShelfCount = activeRacks.filter((rack) => !rack.is_floor_storage).length;
+  const activeShelfCount = activeRacks.filter((rack) => rack.storage_type === 'shelf').length;
   const activeFloorAreaCount = activeRacks.filter((rack) => rack.is_floor_storage).length;
+  const activeStorageAreaCount = activeRacks.filter((rack) => rack.storage_type === 'area').length;
+  const selectedDraftRack = rackDraft.find((rack) => rack.id === selectedRackId);
   const activeStructures = editMode ? structureDraft : structures;
   const canvasWidth = number(editMode ? warehouseDraft.map_width : warehouse.map_width);
   const canvasHeight = number(editMode ? warehouseDraft.map_height : warehouse.map_height);
@@ -2386,7 +2592,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
     onNotify('Cambios del perímetro descartados');
   };
 
-  if (selectedRack) return <Rack3DView
+  if (selectedRack && selectedRack.storage_type !== 'area') return <Rack3DView
     rack={selectedRack}
     locations={rackLocations}
     selected={selected?.rack_id === selectedRack.id ? selected : null}
@@ -2408,11 +2614,11 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
   />;
 
   return <>
-    <PageIntro eyebrow="PLANO CENITAL 2D" title="Mapa del almacén" description="Consulta las estanterías y las ubicaciones de suelo del almacén." actions={<>
-      <button className="button button-secondary" onClick={() => downloadCsv('ubicaciones.csv', [['Ubicación', 'Zona', 'Pasillo', 'Estantería', 'Nivel', 'Unidades'], ...locations.map((location) => [location.code, location.zone, location.aisle, location.rack, location.level_number === 0 ? 'Suelo' : location.level_number, location.quantity])])}><Download size={16} /> Exportar CSV</button>
+    <PageIntro eyebrow="PLANO CENITAL 2D" title="Mapa del almacén" description="Consulta estanterías, ubicaciones de suelo y zonas abiertas de almacenamiento." actions={<>
+      <button className="button button-secondary" onClick={() => downloadCsv('ubicaciones.csv', [['Ubicación', 'Zona', 'Pasillo', 'Estantería', 'Nivel', 'Unidades'], ...locations.map((location) => [location.code, location.zone, location.aisle, location.rack_name, location.storage_type === 'area' ? 'Zona' : location.level_number === 0 ? 'Suelo' : location.level_number, location.quantity])])}><Download size={16} /> Exportar CSV</button>
       {isAdmin && (editMode ? <><button className="button button-secondary" disabled={saving} onClick={discardChanges}>Descartar cambios</button><button className="button button-primary" disabled={saving || drawingPerimeter || drawingStructureType !== null} title={drawingPerimeter || drawingStructureType ? 'Finaliza o cancela el dibujo activo' : undefined} onClick={() => void saveLayout()}><Check size={16} /> {saving ? 'Guardando…' : 'Guardar y salir'}</button></> : <button className="button button-primary" onClick={startEditing}><Pencil size={15} /> Editar plano</button>)}
     </>} />
-    <div className="map-summary"><div className="map-summary-item"><span className="map-dot occupied" />Ubicaciones ocupadas <strong>{occupied}</strong></div><div className="map-summary-item"><span className="map-dot in-use" />En uso <strong>{inUse}</strong></div><div className="map-summary-item"><span className="map-dot available" />Vacías <strong>{available}</strong></div><div className="map-summary-item"><Layers size={14} />Estanterías <strong>{activeShelfCount}</strong></div><div className="map-summary-item"><Package size={14} />Suelo <strong>{activeFloorAreaCount}</strong></div><div className="map-summary-spacer" /><div className="map-floor"><Building2 size={15} /> {warehouse.name}</div></div>
+    <div className="map-summary"><div className="map-summary-item"><span className="map-dot occupied" />Ubicaciones ocupadas <strong>{occupied}</strong></div><div className="map-summary-item"><span className="map-dot in-use" />En uso <strong>{inUse}</strong></div><div className="map-summary-item"><span className="map-dot available" />Vacías <strong>{available}</strong></div><div className="map-summary-item"><Layers size={14} />Estanterías <strong>{activeShelfCount}</strong></div><div className="map-summary-item"><Package size={14} />Suelo <strong>{activeFloorAreaCount}</strong></div><div className="map-summary-item"><Package size={14} />Zonas <strong>{activeStorageAreaCount}</strong></div><div className="map-summary-spacer" /><div className="map-floor"><Building2 size={15} /> {warehouse.name}</div></div>
     <div className="map-layout">
       {isAdmin && editMode && <aside className="map-toolbox panel"><span className="eyebrow">PLANO DEL ALMACÉN</span><h3>Dimensiones</h3>
         <div className="warehouse-dimensions"><label>Ancho (cm)<input type="number" min="520" max="30000" step="50" value={number(warehouseDraft.map_width)} onChange={(event) => setWarehouseDraft((current) => ({ ...current, map_width: Number(event.target.value) }))} /></label><label>Fondo (cm)<input type="number" min="340" max="30000" step="50" value={number(warehouseDraft.map_height)} onChange={(event) => setWarehouseDraft((current) => ({ ...current, map_height: Number(event.target.value) }))} /></label></div>
@@ -2436,8 +2642,9 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
         </div>
         <button className="button button-secondary full-button rack-create-button" onClick={() => openRackWizard()}><Plus size={15} /> Añadir estantería</button>
         <button className="button button-secondary full-button rack-create-button" onClick={openFloorAreaWizard}><Package size={15} /> Añadir ubicación de suelo</button>
+        <button className="button button-secondary full-button rack-create-button" onClick={openStorageAreaWizard}><Package size={15} /> Añadir zona de almacenamiento</button>
       </aside>}
-      <section className="panel map-panel"><div className="map-panel-heading"><div><h2>{warehouse.name}</h2><p>{activeShelfCount} estanterías · {activeFloorAreaCount} ubicaciones de suelo · {locations.length} ubicaciones</p></div><div className="zoom-controls"><button aria-label="Alejar" title="Alejar" onClick={() => setZoom((value) => Math.max(.05, Math.round((value - .1) * 100) / 100))}><ZoomOut size={15} /></button><span>{Math.round(zoom * 100)}%</span><button aria-label="Acercar" title="Acercar" onClick={() => setZoom((value) => Math.min(1.6, Math.round((value + .1) * 100) / 100))}><ZoomIn size={15} /></button></div></div>
+      <section className="panel map-panel"><div className="map-panel-heading"><div><h2>{warehouse.name}</h2><p>{activeShelfCount} estanterías · {activeFloorAreaCount} ubicaciones de suelo · {activeStorageAreaCount} zonas · {locations.length} ubicaciones</p></div><div className="zoom-controls"><button aria-label="Alejar" title="Alejar" onClick={() => setZoom((value) => Math.max(.05, Math.round((value - .1) * 100) / 100))}><ZoomOut size={15} /></button><span>{Math.round(zoom * 100)}%</span><button aria-label="Acercar" title="Acercar" onClick={() => setZoom((value) => Math.min(1.6, Math.round((value + .1) * 100) / 100))}><ZoomIn size={15} /></button></div></div>
         <div ref={mapViewportRef} className="map-canvas-wrap">
           <div className="map-zoom-frame" style={{ width: zoomedWidth, height: zoomedHeight }}>
             <WarehouseMap2D
@@ -2460,7 +2667,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
                 const rack = activeRacks.find((item) => item.id === rackId);
                 setSelectedRackId(rackId);
                 setSelectedStructureId(null);
-                onSelect(rack?.is_floor_storage ? locations.find((location) => location.rack_id === rackId) ?? null : null);
+                onSelect(rack?.storage_type !== 'shelf' ? locations.find((location) => location.rack_id === rackId) ?? null : null);
               }}
               onMoveRack={(rackId, x, y) => {
                 const rack = activeRacks.find((item) => item.id === rackId);
@@ -2479,7 +2686,7 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
               onResizeRack={(rackId, width, height) => {
                 const rack = activeRacks.find((item) => item.id === rackId);
                 if (!rack) return;
-                const nextWidth = Math.max(rack.is_floor_storage ? 160 : 220, Math.min(2000, canvasWidth - number(rack.map_x), Math.round(width)));
+                const nextWidth = Math.max(rack.storage_type === 'shelf' ? 220 : 160, Math.min(2000, canvasWidth - number(rack.map_x), Math.round(width)));
                 const nextHeight = Math.max(130, Math.min(1200, canvasHeight - number(rack.map_y), Math.round(height)));
                 if (!isRackWithinPerimeter({
                   x: number(rack.map_x), y: number(rack.map_y), width: nextWidth, height: nextHeight
@@ -2511,7 +2718,8 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
         <div className="map-footer"><span><ShieldCheck size={15} />{editMode ? 'Cambios pendientes: guarda o descarta para salir' : 'Estanterías, ubicaciones de suelo y perímetro vinculados al almacén'}</span><span>{canvasWidth} × {canvasHeight} cm</span></div>
       </section>
       <aside className="panel location-panel">
-        {selected ? <><div className="location-heading"><div><span className="eyebrow">UBICACIÓN</span><h2>{selected.code}</h2></div><button className="icon-button" aria-label="Cerrar ubicación" onClick={() => onSelect(null)}><X size={17} /></button></div><div className="location-stats"><div><span>Unidades</span><strong>{formatNumber(selected.quantity)}</strong></div><div><span>Ubicación</span><strong>{selected.level_number === 0 ? 'Suelo' : `Nivel ${selected.level_number}`}</strong></div></div>        <div className="location-products">{selected.products.map((product) => <div className="location-product" key={`${product.productId}-${product.lot}`}><div><strong>{product.name}</strong><small>{product.sku}</small></div><b>{formatNumber(product.quantity)} uds.</b></div>)}{!selected.products.length && <div className="location-empty">Ubicación disponible.</div>}</div>{canMoveStock && <button className="button button-primary full-button" onClick={() => onMoveStock(selected)}><ArrowLeftRight size={16} /> Mover stock</button>}</>
+        {editMode && isAdmin && selectedDraftRack?.storage_type === 'area' ? <><div className="location-heading"><div><span className="eyebrow">ZONA DE ALMACENAMIENTO</span><h2>Editar zona</h2></div><button className="icon-button" aria-label="Cerrar zona" onClick={() => { setSelectedRackId(null); onSelect(null); }}><X size={17} /></button></div><RackConfigForm rack={selectedDraftRack} onChange={(field, value) => updateRack(selectedDraftRack.id, field, value)} onDelete={() => removeRack(selectedDraftRack)} /></>
+          : selected ? <><div className="location-heading"><div><span className="eyebrow">{selected.storage_type === 'area' ? 'ZONA DE ALMACENAMIENTO' : 'UBICACIÓN'}</span><h2>{selected.storage_type === 'area' ? selected.rack_name : selected.code}</h2></div><button className="icon-button" aria-label="Cerrar ubicación" onClick={() => onSelect(null)}><X size={17} /></button></div><div className="location-stats"><div><span>Unidades</span><strong>{formatNumber(selected.quantity)}</strong></div><div><span>Tipo</span><strong>{selected.storage_type === 'area' ? 'Zona' : selected.level_number === 0 ? 'Suelo' : `Nivel ${selected.level_number}`}</strong></div></div>        <div className="location-products">{selected.products.map((product) => <div className="location-product" key={`${product.productId}-${product.lot}`}><div><strong>{product.name}</strong><small>{product.sku}</small></div><b>{formatNumber(product.quantity)} uds.</b></div>)}{!selected.products.length && <div className="location-empty">Ubicación disponible.</div>}</div>{canMoveStock && <button className="button button-primary full-button" onClick={() => onMoveStock(selected)}><ArrowLeftRight size={16} /> Mover stock</button>}</>
           : <div className="location-placeholder"><div className="placeholder-icon"><Map size={21} /></div><h3>Selecciona una ubicación</h3><p>Elige una estantería o una zona de suelo en el plano.</p></div>}
       </aside>
     </div>
@@ -2520,6 +2728,9 @@ function MapPage({ products, locations, racks, warehouse, aisles, selected, init
     </Modal>}
     {floorAreaWizard && <Modal title="Añadir ubicación de suelo" onClose={() => setFloorAreaWizard(null)}>
       <FloorAreaCreationForm initialWidth={Math.min(240, canvasWidth)} initialHeight={Math.min(180, canvasHeight)} maxWidth={Math.min(2000, canvasWidth)} maxHeight={Math.min(1200, canvasHeight)} existingCodes={rackDraft.map((rack) => rack.code)} onSubmit={createFloorAreaDraft} onCancel={() => setFloorAreaWizard(null)} />
+    </Modal>}
+    {storageAreaWizard && <Modal title="Añadir zona de almacenamiento" onClose={() => setStorageAreaWizard(null)}>
+      <StorageAreaCreationForm initialWidth={Math.min(240, canvasWidth)} initialHeight={Math.min(180, canvasHeight)} maxWidth={Math.min(2000, canvasWidth)} maxHeight={Math.min(1200, canvasHeight)} existingCodes={rackDraft.map((rack) => rack.code)} onSubmit={createStorageAreaDraft} onCancel={() => setStorageAreaWizard(null)} />
     </Modal>}
   </>;
 }
@@ -2908,7 +3119,7 @@ function MovementForm({ products, locations, racks, warehouses, inUseLoans, curr
           setSelectedRackId('');
         }}><option value="">Selecciona un artículo</option>{inUseLoans.map((loan) => <option key={loan.id} value={loan.id}>{loan.sku} · {loan.name} · pendientes: {formatQuantity(loan.remaining_quantity)} · {loan.original_location}</option>)}</select></label>{!inUseLoans.length && <small className="field-help">No hay artículos pendientes de devolución en este almacén.</small>}</>
         : <label>Producto<select value={productId} onChange={(event) => { setProductId(event.target.value); setFromBinId(''); setToBinId(''); setSelectedRackId(''); }}><option value="">Selecciona un producto</option>{products.map((product) => <option key={product.id} value={product.id}>{product.sku} · {product.name}</option>)}</select></label>}
-      {(selectedProduct || selectedLoan) && <p className="form-hint">{type === 'return' ? <>Se devolverá <strong>{selectedLoan?.name}</strong> al stock de este almacén.</> : <>Selecciona después la estantería o ubicación de suelo donde está <strong>{selectedProduct?.name}</strong>. En entradas también podrás elegir una ubicación vacía.</>}</p>}
+      {(selectedProduct || selectedLoan) && <p className="form-hint">{type === 'return' ? <>Se devolverá <strong>{selectedLoan?.name}</strong> al stock de este almacén.</> : <>Selecciona después la estantería, ubicación de suelo o zona donde está <strong>{selectedProduct?.name}</strong>. En entradas también podrás elegir una ubicación vacía.</>}</p>}
       <div className="form-actions"><button type="button" className="button button-secondary" onClick={goBack}>Atrás</button><button type="button" className="button button-primary" disabled={type === 'return' ? !loanId : !productId} onClick={beginLocationSelection}>Elegir ubicación <ChevronRight size={15} /></button></div>
     </div>}
 
@@ -2923,7 +3134,7 @@ function MovementForm({ products, locations, racks, warehouses, inUseLoans, curr
             const productBins = rackBins.filter(hasProduct).length;
             const emptyBins = rackBins.filter(isEmpty).length;
             return <button type="button" key={rack.id} className={`movement-rack-option ${selectedRackId === rack.id ? 'selected' : ''}`} onClick={() => setSelectedRackId(rack.id)}>
-              <span><strong>{rack.is_floor_storage ? `Suelo · ${rack.name}` : rack.name}</strong><small>{rack.is_floor_storage ? `Ubicación de suelo · ${rack.code}` : `${rack.zone} · Pasillo ${rack.aisle} · ${rack.code}`}</small></span>
+              <span><strong>{rack.storage_type === 'area' ? `Zona · ${rack.name}` : rack.is_floor_storage ? `Suelo · ${rack.name}` : rack.name}</strong><small>{rack.storage_type === 'area' ? `Área de almacenamiento · ${rack.code}` : rack.is_floor_storage ? `Ubicación de suelo · ${rack.code}` : `${rack.zone} · Pasillo ${rack.aisle} · ${rack.code}`}</small></span>
               <small>{productBins} con producto{locationRole === 'to' ? ` · ${emptyBins} vacíos` : ''}</small>
             </button>;
           })}
@@ -2932,11 +3143,13 @@ function MovementForm({ products, locations, racks, warehouses, inUseLoans, curr
             : 'No hay ubicaciones activas compatibles. Libera un hueco o añade estanterías o ubicaciones de suelo en el mapa.'}</div>}
         </div>
         <div className="movement-rack-view">
-          {selectedRack ? <><div className="movement-rack-legend"><span><i className="product-bin-legend" /> Ubicación con este producto</span>{locationRole === 'to' && <span><i className={type === 'return' ? 'in-use-bin-legend' : 'empty-bin-legend'} /> {type === 'return' ? 'Ubicación original para devolver' : 'Hueco vacío disponible'}</span>}</div><div className="movement-rack-canvas"><Suspense fallback={<div className="rack3d-loading">Cargando visor 3D…</div>}><RackViewer3D key={`${selectedRack.id}-${productId}`} rack={selectedRack} locations={selectedRackLocations} selectedId={null} productId={productId} selectableLocationIds={selectableRackLocations.map((location) => location.id)} showAllLocations onSelectProduct={(_storedProducts, rackLocation) => {
+          {selectedRack ? selectedRack.storage_type === 'area'
+            ? <div className="movement-area-location"><strong>{selectedRack.name}</strong><span>Zona de almacenamiento · una única ubicación</span>{selectableRackLocations.map((location) => <button type="button" className="button button-primary full-button" key={location.id} onClick={() => chooseLocation(location)}>{locationLabel(location)} · {formatNumber(location.quantity)} uds.</button>)}{!selectableRackLocations.length && <p className="form-hint">Esta zona no es compatible con este movimiento.</p>}</div>
+            : <><div className="movement-rack-legend"><span><i className="product-bin-legend" /> Ubicación con este producto</span>{locationRole === 'to' && <span><i className={type === 'return' ? 'in-use-bin-legend' : 'empty-bin-legend'} /> {type === 'return' ? 'Ubicación original para devolver' : 'Hueco vacío disponible'}</span>}</div><div className="movement-rack-canvas"><Suspense fallback={<div className="rack3d-loading">Cargando visor 3D…</div>}><RackViewer3D key={`${selectedRack.id}-${productId}`} rack={selectedRack} locations={selectedRackLocations} selectedId={null} productId={productId} selectableLocationIds={selectableRackLocations.map((location) => location.id)} showAllLocations onSelectProduct={(_storedProducts, rackLocation) => {
             const location = selectedRackLocations.find((item) => item.id === rackLocation.id);
             if (location) chooseLocation(location);
           }} /></Suspense></div><p className="movement-rack-hint">Haz clic en una caja resaltada para seleccionar la ubicación. Las cajas grises no se pueden elegir.</p></>
-              : <div className="movement-rack-placeholder"><Package size={22} /><strong>Elige una ubicación</strong><span>Selecciona una estantería o una ubicación de suelo.</span></div>}
+              : <div className="movement-rack-placeholder"><Package size={22} /><strong>Elige una ubicación</strong><span>Selecciona una estantería, una ubicación de suelo o una zona abierta.</span></div>}
         </div>
       </div>
       <div className="form-actions"><button type="button" className="button button-secondary" onClick={goBack}>Atrás</button>{type === 'transfer' && locationRole === 'to' && <span className="movement-stage-note">Origen: {selectedSource?.code ?? 'sin seleccionar'}</span>}</div>
@@ -2948,7 +3161,7 @@ function MovementForm({ products, locations, racks, warehouses, inUseLoans, curr
         {toBinId && <div><span>Destino</span><strong>{selectedDestination ? locationLabel(selectedDestination) : toBinId}</strong></div>}
       </div>
       <label>Cantidad<input required name="quantity" type="number" min="0.01" max={type === 'return' ? selectedLoan?.remaining_quantity : undefined} step="0.01" placeholder={type === 'return' ? String(selectedLoan?.remaining_quantity ?? '0') : '0'} defaultValue={type === 'return' ? selectedLoan?.remaining_quantity : undefined} autoFocus /></label>
-        {type !== 'return' && toBinId && selectedDestination && isEmpty(selectedDestination) && <>
+        {type !== 'return' && toBinId && selectedDestination && selectedDestination.storage_type !== 'area' && isEmpty(selectedDestination) && <>
           <label>Tamaño de la caja<select name="binWidthUnits" defaultValue={selectedDestination.width_units}>
             {Array.from({ length: Math.min(12, (destinationRacks.find((rack) => rack.id === selectedDestination.rack_id)?.bins_per_level ?? 1) - selectedDestination.slot_position + 1) }, (_value, index) => index + 1).map((units) => <option key={units} value={units}>{units} {units === 1 ? 'hueco' : 'huecos'} seguidos</option>)}
           </select><small className="field-help">Huecos contiguos hacia la derecha.</small></label>

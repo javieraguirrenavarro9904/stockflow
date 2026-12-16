@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS racks (
   map_height NUMERIC(7, 2) NOT NULL DEFAULT 280 CHECK (map_height BETWEEN 100 AND 1200),
   depth_slots SMALLINT NOT NULL DEFAULT 1 CHECK (depth_slots BETWEEN 1 AND 12),
   is_floor_storage BOOLEAN NOT NULL DEFAULT false,
+  storage_type TEXT NOT NULL DEFAULT 'shelf' CHECK (storage_type IN ('shelf', 'floor', 'area')),
   UNIQUE (aisle_id, code)
 );
 

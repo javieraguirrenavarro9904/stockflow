@@ -14,6 +14,7 @@ type MapRack = {
   map_height: string | number;
   bin_count: number;
   is_floor_storage: boolean;
+  storage_type: 'shelf' | 'floor' | 'area';
 };
 
 type MapLocation = { rack_id: string; quantity: string | number; in_use: boolean };
@@ -349,8 +350,12 @@ export default function WarehouseMap2D({
           ).length;
           const occupancy = Math.min(1, occupied / Math.max(1, rack.bin_count));
           const selected = rack.id === selectedRackId;
-          const fill = occupancy >= 0.8 ? '#fff1e9' : occupancy >= 0.4 ? '#f5f4e8' : '#eaf5ee';
-          const accent = occupancy >= 0.8 ? '#d88958' : occupancy >= 0.4 ? '#b5a65b' : '#4b9b70';
+          const fill = rack.storage_type === 'area'
+            ? occupancy > 0 ? '#edf1fa' : '#f2f5fb'
+            : occupancy >= 0.8 ? '#fff1e9' : occupancy >= 0.4 ? '#f5f4e8' : '#eaf5ee';
+          const accent = rack.storage_type === 'area'
+            ? '#7186b2'
+            : occupancy >= 0.8 ? '#d88958' : occupancy >= 0.4 ? '#b5a65b' : '#4b9b70';
           const centerX = x + rackWidth / 2;
           const centerY = y + rackHeight / 2;
           const barWidth = Math.min(rackWidth * 0.62, 1500);
@@ -358,7 +363,7 @@ export default function WarehouseMap2D({
           return (
             <g
               key={rack.id}
-              aria-label={`${rack.is_floor_storage ? 'Ubicación de suelo' : 'Estantería'} ${rack.name}`}
+              aria-label={`${rack.storage_type === 'area' ? 'Zona de almacenamiento' : rack.is_floor_storage ? 'Ubicación de suelo' : 'Estantería'} ${rack.name}`}
               style={{ cursor: editing ? 'grab' : 'pointer' }}
             >
               <rect
@@ -369,6 +374,7 @@ export default function WarehouseMap2D({
                 fill={fill}
                 stroke={selected ? '#177e55' : accent}
                 strokeWidth={selected ? 30 : 20}
+                strokeDasharray={rack.storage_type === 'area' ? '70 35' : undefined}
               />
               <text
                 x={centerX}

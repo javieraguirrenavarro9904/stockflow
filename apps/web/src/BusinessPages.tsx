@@ -82,6 +82,8 @@ export type OrderLocation = {
   zone: string;
   aisle: string;
   rack: string;
+  rack_name: string;
+  storage_type: 'shelf' | 'floor' | 'area';
   level_number: number;
 };
 
@@ -204,7 +206,7 @@ export function PurchasingPage({ suggestions, orders, locations, isAdmin, onCrea
           {selectedOrder.lines.map((line) => <tr key={line.id}>
             <td><strong className="table-primary">{line.name}</strong><span className="table-secondary">{line.sku}</span></td>
             <td>{quantity(line.quantity)}</td>
-            <td><select required name={`bin-${line.id}`} defaultValue=""><option value="" disabled>Selecciona ubicación</option>{receivableLocations.map((location) => <option key={location.id} value={location.id}>{location.display_name ? `${location.display_name} · ` : ''}{location.warehouse} · {location.zone} · {location.aisle} · {location.rack} · {location.level_number === 0 ? 'Suelo' : `N${location.level_number}`} · {location.code}</option>)}</select>
+            <td><select required name={`bin-${line.id}`} defaultValue=""><option value="" disabled>Selecciona ubicación</option>{receivableLocations.map((location) => <option key={location.id} value={location.id}>{location.display_name ? `${location.display_name} · ` : ''}{location.warehouse} · {location.zone} · {location.aisle} · {location.storage_type === 'area' ? `Zona ${location.rack_name}` : location.storage_type === 'floor' ? `Suelo · ${location.rack_name}` : `${location.rack} · N${location.level_number}`} · {location.code}</option>)}</select>
             </td>
             <td><input name={`lot-${line.id}`} maxLength={100} placeholder="Lote del fabricante" /></td>
             <td><input name={`expiry-${line.id}`} type="date" /></td>

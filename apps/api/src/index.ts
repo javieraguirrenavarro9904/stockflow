@@ -236,6 +236,31 @@ app.get('/api/auth/me', requireAuth, (_req, res) => {
   res.json(res.locals.authUser);
 });
 
+app.put('/api/auth/profile', requireAuth, async (req, res, next) => {
+  const parsed = z.object({
+    name: z.string().trim().min(2).max(120),
+    email: z.string().trim().email().max(254),
+    currentPassword: z.string().min(1).max(200)
+  }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Nombre, correo o contraseña actual no válidos' });
+  const user = res.locals.authUser as SessionUser;
+  try {
+    const current = await pool.query('SELECT password_hash FROM users WHERE id = $1 AND active', [user.id]);
+    if (!current.rowCount || !(await verifyPassword(parsed.data.currentPassword, current.rows[0].password_hash)))
+      return res.status(401).json({ error: 'La contraseña actual no es correcta' });
+    const updated = await pool.query(
+      `UPDATE users SET name = $1, email = lower($2)
+       WHERE id = $3 AND active
+       RETURNING id, name, email, role, theme`,
+      [parsed.data.name, parsed.data.email, user.id]
+    );
+    if (!updated.rowCount) return res.status(404).json({ error: 'Cuenta no encontrada' });
+    res.json(updated.rows[0]);
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.put('/api/auth/theme', requireAuth, async (req, res, next) => {
   const parsed = z.object({ theme: z.enum(['light', 'dark']) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Tema no válido' });
@@ -535,18 +560,72 @@ app.patch('/api/users/:id/active', requireAdmin, async (req, res, next) => {
   const currentUser = res.locals.authUser as SessionUser;
   if (currentUser.id === req.params.id && !parsed.data.active)
     return res.status(400).json({ error: 'No puedes desactivar tu propia cuenta' });
+  const client = await pool.connect();
   try {
-    const result = await pool.query(
-      `UPDATE users SET active = $1 WHERE id = $2 AND role <> 'admin'
+    await client.query('BEGIN');
+    const activeAdmins = await client.query(
+      `SELECT id FROM users WHERE role = 'admin' AND active ORDER BY id FOR UPDATE`
+    );
+    const target = await client.query(
+      'SELECT id, role, active FROM users WHERE id = $1 FOR UPDATE',
+      [req.params.id]
+    );
+    if (!target.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Cuenta no encontrada' });
+    }
+    if (target.rows[0].role === 'admin' && target.rows[0].active &&
+        !parsed.data.active && activeAdmins.rows.length <= 1) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'No puedes desactivar la última cuenta administradora activa' });
+    }
+    const result = await client.query(
+      `UPDATE users SET active = $1 WHERE id = $2
        RETURNING id, name, email, role, active`,
       [parsed.data.active, req.params.id]
     );
-    if (!result.rowCount) return res.status(404).json({ error: 'Empleado no encontrado' });
     if (!parsed.data.active)
-      await pool.query('UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [req.params.id]);
+      await client.query('UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [req.params.id]);
+    await client.query('COMMIT');
     res.json(result.rows[0]);
   } catch (error) {
+    await client.query('ROLLBACK');
     next(error);
+  } finally {
+    client.release();
+  }
+});
+
+app.delete('/api/users/:id', requireAdmin, async (req, res, next) => {
+  const currentUser = res.locals.authUser as SessionUser;
+  if (currentUser.id === req.params.id)
+    return res.status(400).json({ error: 'No puedes eliminar tu propia cuenta' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const activeAdmins = await client.query(
+      `SELECT id FROM users WHERE role = 'admin' AND active ORDER BY id FOR UPDATE`
+    );
+    const target = await client.query(
+      'SELECT id, role, active FROM users WHERE id = $1 FOR UPDATE',
+      [req.params.id]
+    );
+    if (!target.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Cuenta no encontrada' });
+    }
+    if (target.rows[0].role === 'admin' && target.rows[0].active && activeAdmins.rows.length <= 1) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'No puedes eliminar la última cuenta administradora activa' });
+    }
+    await client.query('DELETE FROM users WHERE id = $1', [req.params.id]);
+    await client.query('COMMIT');
+    res.status(204).end();
+  } catch (error) {
+    await client.query('ROLLBACK');
+    next(error);
+  } finally {
+    client.release();
   }
 });
 
@@ -608,6 +687,7 @@ app.get('/api/overview', async (_req, res, next) => {
       pool.query(`
         SELECT m.id, m.type, m.reference, m.created_at,
                COALESCE(string_agg(DISTINCT p.name, ', '), 'Movimiento') AS products,
+               COALESCE(string_agg(DISTINCT c.name, ', '), 'Sin categoría') AS category,
                COALESCE(sum(ml.quantity), 0)::numeric AS units
         FROM movements m
         LEFT JOIN movement_lines ml ON ml.movement_id = m.id
@@ -620,6 +700,7 @@ app.get('/api/overview', async (_req, res, next) => {
             JOIN zones destination_zone ON destination_zone.id = destination_aisle.zone_id
             WHERE destination_bin.id = ml.to_bin_id AND destination_zone.warehouse_id = $1
           ) THEN ml.destination_product_id ELSE ml.product_id END
+          LEFT JOIN categories c ON c.id = p.category_id
         WHERE EXISTS (
           SELECT 1 FROM movement_lines scoped
           JOIN bins b ON b.id IN (scoped.from_bin_id, scoped.to_bin_id)
@@ -1027,13 +1108,19 @@ const rackLayoutSchema = z.object({
   map_width: z.coerce.number().min(160).max(2000),
   map_height: z.coerce.number().min(130).max(1200),
   is_floor_storage: z.boolean().default(false),
+  storage_type: z.enum(['shelf', 'floor', 'area']).optional(),
   binsPerLevel: z.coerce.number().int().min(1).max(12),
   depthSlots: z.coerce.number().int().min(1).max(12).default(1),
   levelHeights: z.array(z.coerce.number().min(minRackLevelSpacingCm).max(1000)).min(1).max(12)
 }).superRefine((rack, ctx) => {
-  if (!rack.is_floor_storage && !rack.id && rack.map_width < 220)
+  const storageType = rack.storage_type ?? (rack.is_floor_storage ? 'floor' : 'shelf');
+  if (rack.is_floor_storage !== (storageType === 'floor'))
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['storage_type'], message: 'El tipo de almacenamiento no coincide con su configuración de suelo' });
+  if (storageType === 'shelf' && !rack.id && rack.map_width < 220)
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['map_width'], message: 'El ancho mínimo de una estantería nueva es 220 cm' });
-  if (calculateRackHeightCm(rack.levelHeights) > maxRackHeightCm)
+  if (storageType === 'area' && (rack.binsPerLevel !== 1 || rack.depthSlots !== 1))
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['binsPerLevel'], message: 'Una zona de almacenamiento debe tener una única ubicación' });
+  if (storageType === 'shelf' && calculateRackHeightCm(rack.levelHeights) > maxRackHeightCm)
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['levelHeights'], message: 'La altura total de una estantería no puede superar 1200 cm (12 m)' });
 });
 
@@ -1239,6 +1326,10 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
     }
 
     for (const rack of layout.racks) {
+      const storageType = rack.storage_type ?? (rack.is_floor_storage ? 'floor' : 'shelf');
+      const isFlatStorage = storageType !== 'shelf';
+      const binsPerLevel = storageType === 'area' ? 1 : rack.binsPerLevel;
+      const depthSlots = storageType === 'area' ? 1 : rack.depthSlots;
       const aisleId = aisleIds.get(rack.aisleId);
       if (!aisleId) throw Object.assign(new Error(`No se encontró el pasillo de la estantería ${rack.code}`), { status: 400 });
       const codePrefix = await getLocationCodePrefix(client, aisleId, warehouseId);
@@ -1249,20 +1340,20 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
             x: rack.map_x, y: rack.map_y, width: rack.map_width, height: rack.map_height
           }, perimeter))
         throw Object.assign(new Error(`La estantería ${rack.code} debe quedar dentro del almacén`), { status: 400 });
-      if (rack.binsPerLevel > maxRackBinsForWidth(rack.map_width))
+      if (!isFlatStorage && rack.binsPerLevel > maxRackBinsForWidth(rack.map_width))
         throw Object.assign(new Error(`El ancho de ${rack.code} no permite tantos huecos por nivel`), { status: 400 });
 
       let rackId: string;
       if (rack.id) {
         const current = await client.query(`
-          SELECT r.id, r.is_floor_storage,
+          SELECT r.id, r.is_floor_storage, r.storage_type,
                  (SELECT count(*)::int FROM rack_levels WHERE rack_id = r.id AND level_number > 0) AS level_count
           FROM racks r JOIN aisles a ON a.id = r.aisle_id JOIN zones z ON z.id = a.zone_id
           WHERE r.id = $1 AND z.warehouse_id = $2 FOR UPDATE OF r
         `, [rack.id, warehouseId]);
         if (!current.rowCount) throw Object.assign(new Error('No se encontró una estantería del plano'), { status: 404 });
-        const previous = current.rows[0] as { id: string; is_floor_storage: boolean; level_count: number };
-        if (previous.is_floor_storage !== rack.is_floor_storage)
+        const previous = current.rows[0] as { id: string; is_floor_storage: boolean; storage_type: string; level_count: number };
+        if (previous.storage_type !== storageType)
           throw Object.assign(new Error(`No se puede cambiar el tipo de almacenamiento de ${rack.code}`), { status: 400 });
         const binsToRemove = await client.query<{ id: string; code: string }>(`
           SELECT b.id, b.code
@@ -1275,7 +1366,7 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
           )
           ORDER BY b.id
           FOR UPDATE OF b
-        `, [rack.id, rack.is_floor_storage ? 0 : rack.levelHeights.length, rack.depthSlots, rack.binsPerLevel]);
+        `, [rack.id, isFlatStorage ? 0 : rack.levelHeights.length, depthSlots, binsPerLevel]);
         const removedBinIds = binsToRemove.rows.map((bin) => bin.id);
         if (removedBinIds.length) {
           await client.query(
@@ -1306,19 +1397,19 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
           await client.query('DELETE FROM stock_balances WHERE bin_id = ANY($1::uuid[])', [removedBinIds]);
           await client.query("UPDATE bins SET status = 'deleted' WHERE id = ANY($1::uuid[])", [removedBinIds]);
         }
-        if (!rack.is_floor_storage && rack.levelHeights.length < previous.level_count) {
+        if (!isFlatStorage && rack.levelHeights.length < previous.level_count) {
           await client.query(
             'DELETE FROM rack_levels WHERE rack_id = $1 AND level_number > $2',
             [rack.id, rack.levelHeights.length]
           );
         }
         await client.query(
-          `UPDATE racks SET aisle_id = $1, name = $2, code = $3, map_x = $4, map_y = $5, map_width = $6, map_height = $7, depth_slots = $8
-           WHERE id = $9`,
-          [aisleId, rack.name, rack.code, rack.map_x, rack.map_y, rack.map_width, rack.map_height, rack.depthSlots, rack.id]
+          `UPDATE racks SET aisle_id = $1, name = $2, code = $3, map_x = $4, map_y = $5, map_width = $6, map_height = $7, depth_slots = $8, storage_type = $9
+           WHERE id = $10`,
+          [aisleId, rack.name, rack.code, rack.map_x, rack.map_y, rack.map_width, rack.map_height, depthSlots, storageType, rack.id]
         );
         rackId = rack.id;
-        if (rack.is_floor_storage) {
+        if (isFlatStorage) {
           const floorLevel = await client.query(
             'SELECT id FROM rack_levels WHERE rack_id = $1 AND level_number = 0',
             [rackId]
@@ -1330,7 +1421,7 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
              FROM bins WHERE rack_level_id = $1 ORDER BY depth_position, slot_position FOR UPDATE`,
             [floorLevel.rows[0].id]
           );
-          const binWidth = rackBinModuleWidth(rack.map_width, rack.binsPerLevel);
+          const binWidth = rackBinModuleWidth(rack.map_width, binsPerLevel);
           const binHeight = Math.max(20, rack.map_height - 64);
           const existingPositions = new Set<string>();
           for (const bin of floorBins.rows) {
@@ -1345,8 +1436,8 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
                 binWidth * Number(bin.width_units) + 6 * (Number(bin.width_units) - 1), binHeight, bin.id]
             );
           }
-          for (let depthPosition = 1; depthPosition <= rack.depthSlots; depthPosition += 1) {
-            for (let position = 1; position <= rack.binsPerLevel; position += 1) {
+          for (let depthPosition = 1; depthPosition <= depthSlots; depthPosition += 1) {
+            for (let position = 1; position <= binsPerLevel; position += 1) {
               if (existingPositions.has(`${depthPosition}:${position}`)) continue;
               const { code, barcode } = makeLocationCode(codePrefix, rack.code, 0, position, depthPosition);
               await client.query(
@@ -1419,14 +1510,14 @@ app.put('/api/map-layout', requireAdmin, async (req, res, next) => {
         if (rack.depthSlots > maxRackDepthSlots(rack.levelHeights.length, rack.binsPerLevel, rack.map_height))
           throw Object.assign(new Error(`La capacidad máxima de ${rack.code} es de 100 ubicaciones`), { status: 400 });
         const inserted = await client.query(
-          `INSERT INTO racks (aisle_id, name, code, map_x, map_y, map_width, map_height, depth_slots, is_floor_storage)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-          [aisleId, rack.name, rack.code, rack.map_x, rack.map_y, rack.map_width, rack.map_height, rack.depthSlots, rack.is_floor_storage]
+          `INSERT INTO racks (aisle_id, name, code, map_x, map_y, map_width, map_height, depth_slots, is_floor_storage, storage_type)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+          [aisleId, rack.name, rack.code, rack.map_x, rack.map_y, rack.map_width, rack.map_height, depthSlots, storageType === 'floor', storageType]
         );
         rackId = inserted.rows[0].id as string;
-        if (rack.is_floor_storage) {
+        if (isFlatStorage) {
           await addRackFloorBins(client, rackId, codePrefix, rack.code, rack.map_x, rack.map_y,
-            rack.map_width, rack.map_height, 0, rack.binsPerLevel, rack.depthSlots);
+            rack.map_width, rack.map_height, 0, binsPerLevel, depthSlots);
           continue;
         }
         const binWidth = rackBinModuleWidth(rack.map_width, rack.binsPerLevel);
@@ -1527,7 +1618,7 @@ app.get('/api/locations', async (req, res, next) => {
              b.width_units, b.depth_units, b.depth_position, substring(b.code from '-H([0-9]+)$')::int AS slot_position, b.status,
              z.warehouse_id, w.name AS warehouse,
              z.name AS zone, a.id AS aisle_id, a.code AS aisle, r.id AS rack_id, r.code AS rack, r.name AS rack_name,
-             r.is_floor_storage, rl.level_number,
+             r.is_floor_storage, r.storage_type, rl.level_number,
              COALESCE(sum(sb.quantity), 0)::numeric AS quantity,
              EXISTS (
                SELECT 1
@@ -1579,7 +1670,7 @@ app.get('/api/locations', async (req, res, next) => {
         ) contents
       ) box_name ON true
       WHERE z.warehouse_id = $1 AND b.merged_into_bin_id IS NULL AND b.status <> 'deleted'
-      GROUP BY b.id, box_name.display_name, z.name, a.id, a.code, r.id, r.code, r.name, r.is_floor_storage,
+      GROUP BY b.id, box_name.display_name, z.name, a.id, a.code, r.id, r.code, r.name, r.is_floor_storage, r.storage_type,
                rl.level_number, z.warehouse_id, w.name
       ORDER BY b.map_y, b.map_x, b.code
     `, [warehouseId]);
@@ -1887,12 +1978,12 @@ app.get('/api/racks', async (req, res, next) => {
     const warehouseId = requestedWarehouse.success ? requestedWarehouse.data : res.locals.warehouseId as string;
     const result = await pool.query(`
       SELECT r.id, r.aisle_id, r.name, r.code, r.map_x, r.map_y, r.map_width, r.map_height, r.depth_slots,
-             r.is_floor_storage,
+             r.is_floor_storage, r.storage_type,
              z.name AS zone, a.code AS aisle,
              COALESCE(levels.level_count, 0)::int AS level_count,
              COALESCE(levels.bins_per_level, 0)::int AS bins_per_level,
              COALESCE(levels.bin_count, 0)::int AS bin_count,
-             CASE WHEN r.is_floor_storage THEN '[100]'::json
+             CASE WHEN r.storage_type <> 'shelf' THEN '[100]'::json
                   ELSE COALESCE(levels.level_heights, '[]'::json) END AS level_heights,
              COALESCE(stock.units, 0)::numeric AS units
       FROM racks r
@@ -2312,6 +2403,7 @@ app.get('/api/movements', async (_req, res, next) => {
     const result = await pool.query(`
       SELECT m.id, m.type, m.reference, m.notes, m.created_at,
              COALESCE(string_agg(DISTINCT p.name, ', '), 'Movimiento') AS products,
+             COALESCE(string_agg(DISTINCT c.name, ', '), 'Sin categoría') AS category,
              COALESCE(sum(ml.quantity), 0)::numeric AS units
       FROM movements m LEFT JOIN movement_lines ml ON ml.movement_id = m.id
       LEFT JOIN products p ON p.id = CASE
@@ -2323,6 +2415,7 @@ app.get('/api/movements', async (_req, res, next) => {
           JOIN zones destination_zone ON destination_zone.id = destination_aisle.zone_id
           WHERE destination_bin.id = ml.to_bin_id AND destination_zone.warehouse_id = $1
         ) THEN ml.destination_product_id ELSE ml.product_id END
+      LEFT JOIN categories c ON c.id = p.category_id
       WHERE EXISTS (
         SELECT 1 FROM movement_lines scoped
         JOIN bins b ON b.id IN (scoped.from_bin_id, scoped.to_bin_id)
@@ -3392,9 +3485,13 @@ app.post('/api/assistant', async (req, res, next) => {
     if (process.env.OPENAI_API_KEY) {
       const context = await pool.query(`
         SELECT p.sku, p.name, p.min_stock,
-               concat_ws(' · ', w.name, z.name, 'Pasillo ' || a.code, 'Estantería ' || r.code,
-                 CASE WHEN rl.level_number = 0 THEN 'Suelo' ELSE 'Nivel ' || lpad(rl.level_number::text, 2, '0') END,
-                 'Hueco ' || substring(b.code FROM '-H([0-9]+)$')) AS location,
+               concat_ws(' · ', w.name, z.name, 'Pasillo ' || a.code,
+                 CASE WHEN r.storage_type = 'area' THEN 'Zona ' || r.name ELSE 'Estantería ' || r.code END,
+                 CASE WHEN r.storage_type = 'area' THEN NULL
+                      WHEN rl.level_number = 0 THEN 'Suelo'
+                      ELSE 'Nivel ' || lpad(rl.level_number::text, 2, '0') END,
+                 CASE WHEN r.storage_type = 'area' THEN b.code
+                      ELSE 'Hueco ' || substring(b.code FROM '-H([0-9]+)$') END) AS location,
                sb.quantity, sb.reserved_quantity, l.lot_code, l.expires_at
         FROM products p
         LEFT JOIN stock_balances sb ON sb.product_id = p.id
@@ -3470,9 +3567,13 @@ app.post('/api/assistant', async (req, res, next) => {
     } else {
       const result = await pool.query(`
         SELECT p.name, p.sku,
-               concat_ws(' · ', w.name, z.name, 'Pasillo ' || a.code, 'Estantería ' || r.code,
-                 CASE WHEN rl.level_number = 0 THEN 'Suelo' ELSE 'Nivel ' || lpad(rl.level_number::text, 2, '0') END,
-                 'Hueco ' || substring(b.code FROM '-H([0-9]+)$')) AS location,
+               concat_ws(' · ', w.name, z.name, 'Pasillo ' || a.code,
+                 CASE WHEN r.storage_type = 'area' THEN 'Zona ' || r.name ELSE 'Estantería ' || r.code END,
+                 CASE WHEN r.storage_type = 'area' THEN NULL
+                      WHEN rl.level_number = 0 THEN 'Suelo'
+                      ELSE 'Nivel ' || lpad(rl.level_number::text, 2, '0') END,
+                 CASE WHEN r.storage_type = 'area' THEN b.code
+                      ELSE 'Hueco ' || substring(b.code FROM '-H([0-9]+)$') END) AS location,
                COALESCE(sum(sb.quantity), 0)::numeric AS quantity
         FROM products p
         LEFT JOIN stock_balances sb ON sb.product_id = p.id
@@ -3487,7 +3588,7 @@ app.post('/api/assistant', async (req, res, next) => {
             cardinality($1::text[]) = 0
             OR ${searchScoreSql('$1')} > 0
           )
-        GROUP BY p.name, p.sku, w.name, z.name, a.code, r.code, rl.level_number, b.code
+        GROUP BY p.name, p.sku, w.name, z.name, a.code, r.code, r.name, r.storage_type, rl.level_number, b.code
         ORDER BY ${searchScoreSql('$1')} DESC, p.name LIMIT 10
       `, [searchTerms, warehouseId]);
       answer = result.rows.length
@@ -3631,6 +3732,10 @@ async function start() {
     ));
     await pool.query(readFileSync(
       resolve(apiRoot, 'src/db/migrations/015-deleted-bin-status.sql'),
+      'utf8'
+    ));
+    await pool.query(readFileSync(
+      resolve(apiRoot, 'src/db/migrations/016-storage-area-locations.sql'),
       'utf8'
     ));
     await pool.query(`
