@@ -238,6 +238,13 @@ CREATE INDEX IF NOT EXISTS idx_movement_lines_product ON movement_lines(product_
 CREATE OR REPLACE FUNCTION prevent_posted_movement_mutation()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'movements'
+     AND current_setting('stockflow.allow_user_delete', true) = 'on' THEN
+    IF OLD.created_by IS NOT NULL AND NEW.created_by IS NULL
+       AND (to_jsonb(NEW) - 'created_by') = (to_jsonb(OLD) - 'created_by') THEN
+      RETURN NEW;
+    END IF;
+  END IF;
   IF TG_OP = 'DELETE' AND current_setting('stockflow.allow_rack_history_delete', true) = 'on' THEN
     RETURN OLD;
   END IF;

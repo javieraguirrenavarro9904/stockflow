@@ -937,7 +937,7 @@ function WmsApp({ user, onSignOut, onChangeTheme, onUpdateProfile }: {
         <div className="page-content">
           {error && <div className="error-banner"><CircleHelp size={17} /><span>{error}. Comprueba que la API y PostgreSQL estén en ejecución.</span><button onClick={() => void refresh()}>Reintentar</button></div>}
           {loading && <div className="loading-line"><span /> Conectando con el almacén…</div>}
-          {page === 'overview' && <OverviewPage overview={overview} movements={movements} sections={employeePanelConfig.sections} canCreateMovement={canCreateMovement} onNavigate={navigateToPage} />}
+          {page === 'overview' && <OverviewPage userName={user.name} overview={overview} movements={movements} sections={employeePanelConfig.sections} canCreateMovement={canCreateMovement} onNavigate={navigateToPage} />}
           {page === 'inventory' && <InventoryPage products={visibleProducts} locations={locations} search={search} isAdmin={isAdmin} canCreateMovement={canCreateMovement} onAdd={() => { setEditingProduct(null); setProductError(''); setModal('product'); }} onBulkReceipt={() => { setMovementError(''); setModal('bulkReceipt'); }} onEdit={(product) => { setEditingProduct(product); setProductError(''); setModal('editProduct'); }} onMovement={() => { setMovementDefaults(null); setMovementError(''); setModal('movement'); }} onDelete={async (id) => {
             if (!window.confirm('¿Archivar este producto? No aparecerá en el catálogo activo.')) return;
             try { await request(`/products/${id}`, { method: 'DELETE' }); await refresh(); notify('Producto archivado'); }
@@ -1320,13 +1320,14 @@ function RackNumberInput({ value, onChange, ...inputProps }: {
   />;
 }
 
-function OverviewPage({ overview, movements, sections, canCreateMovement, onNavigate }: {
+function OverviewPage({ userName, overview, movements, sections, canCreateMovement, onNavigate }: {
+  userName: string;
   overview: Overview | null; movements: Movement[]; sections: EmployeePanelConfig['sections'];
   canCreateMovement: boolean; onNavigate: (page: Page) => void;
 }) {
   const stats = overview?.stats;
   return <>
-    <PageIntro eyebrow={todayLabel()} title="Buenos días, Alex 👋" description="Aquí tienes lo que está pasando hoy en tu almacén." actions={canCreateMovement ? <button className="button button-primary" onClick={() => onNavigate('movements')}><Plus size={17} /> Nuevo movimiento</button> : undefined} />
+    <PageIntro eyebrow={todayLabel()} title={`Buenos días, ${userName} 👋`} description="Aquí tienes lo que está pasando hoy en tu almacén." actions={canCreateMovement ? <button className="button button-primary" onClick={() => onNavigate('movements')}><Plus size={17} /> Nuevo movimiento</button> : undefined} />
     {(sections.inventory || sections.map) && <section className="stats-grid">
       {sections.inventory && <>
         <StatCard label="Referencias activas" value={formatNumber(stats?.products ?? 0)} note="en catálogo" icon={<Package size={18} />} tone="green" />

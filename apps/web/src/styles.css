@@ -227,6 +227,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .map-layout { display: grid; grid-template-columns: minmax(0, 1fr) 285px; gap: 14px; align-items: stretch; }
 .map-layout:has(.map-toolbox) { grid-template-columns: 170px minmax(0, 1fr) 285px; }
 .map-toolbox { padding: 14px 11px; }
+.map-toolbox .button { width: 100%; min-width: 0; height: auto; min-height: 35px; padding: 6px; white-space: normal; text-align: center; line-height: 1.35; }
+.map-toolbox .button > svg { flex: 0 0 auto; }
 .map-toolbox h3 { margin: 6px 0; color: #33433a; font: 700 13.2px 'Manrope', sans-serif; }
 .map-tools-subtitle { margin-top: 15px !important; }
 .warehouse-dimensions { margin: 10px 0; display: grid; gap: 8px; }

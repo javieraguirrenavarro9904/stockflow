@@ -618,6 +618,7 @@ app.delete('/api/users/:id', requireAdmin, async (req, res, next) => {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'No puedes eliminar la última cuenta administradora activa' });
     }
+    await client.query("SELECT set_config('stockflow.allow_user_delete', 'on', true)");
     await client.query('DELETE FROM users WHERE id = $1', [req.params.id]);
     await client.query('COMMIT');
     res.status(204).end();
