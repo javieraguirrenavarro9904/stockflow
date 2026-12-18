@@ -206,6 +206,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .stock-status.low i { background: #e7a056; }
 .row-menu { width: 27px; height: 27px; display: grid; place-items: center; border: 0; border-radius: 5px; color: #a3ada7; background: transparent; }
 .row-actions { display: flex; align-items: center; gap: 2px; }
+.inventory-table .row-edit { width: auto; min-width: 52px; padding: 0 6px; display: flex; align-items: center; justify-content: center; gap: 4px; color: #718078; font-size: 10px; white-space: nowrap; }
 .row-menu.archive-action:hover { color: #ba694c; background: #fff3ef; }
 .table-footer { min-height: 45px; padding: 0 15px; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid #edf1ee; color: #97a29c; font-size: 10.8px; }
 .table-footer strong { color: #617068; }

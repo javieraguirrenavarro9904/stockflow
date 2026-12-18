@@ -556,12 +556,24 @@ function WmsApp({ user, onSignOut, onChangeTheme, onUpdateProfile }: {
     setProductError('');
     const form = new FormData(event.currentTarget);
     try {
+      const categoryName = String(form.get('category_name') ?? '').trim();
+      const existingCategory = categories.find((category) =>
+        category.name.localeCompare(categoryName, 'es', { sensitivity: 'base' }) === 0
+      );
+      const category = categoryName
+        ? existingCategory ?? await request<CatalogOption>('/categories', {
+          method: 'POST',
+          body: JSON.stringify({ name: categoryName })
+        })
+        : null;
+      if (category && !existingCategory)
+        setCategories((current) => [...current, category].sort((left, right) => left.name.localeCompare(right.name, 'es')));
       await request(product ? `/products/${product.id}` : '/products', {
         method: product ? 'PATCH' : 'POST',
         body: JSON.stringify({
           sku: form.get('sku'), name: form.get('name'), barcode: form.get('barcode') || null,
           unit_of_measure: form.get('unit_of_measure') || 'ud', min_stock: Number(form.get('min_stock') || 0),
-          category_id: form.get('category_id') || null, supplier_id: form.get('supplier_id') || null
+          category_id: category?.id ?? null, supplier_id: form.get('supplier_id') || null
         })
       });
       setModal(null);
@@ -1405,7 +1417,7 @@ function InventoryPage({ products, locations, search, isAdmin, canCreateMovement
       <div className="table-wrap inventory-table"><table><thead><tr>{sortHeader('PRODUCTO', 'name')}{sortHeader('CATEGORÍA', 'category')}{sortHeader('SKU / CÓDIGO', 'sku')}{sortHeader('STOCK DISPONIBLE', 'stock')}{sortHeader('ESTADO', 'status')}<th /></tr></thead><tbody>
         {filtered.map((p, index) => {
           const low = number(p.stock) - number(p.reserved) <= number(p.min_stock);
-          return <tr key={p.id}><td><div className="product-cell"><div className={`product-thumb thumb-${index % 5}`}><Package size={18} /></div><span><strong>{p.name}</strong><small>{p.supplier ?? 'Sin proveedor'}</small></span></div></td><td><span className="category-chip">{p.category ?? 'Sin categoría'}</span></td><td><strong className="sku-text">{p.sku}</strong><small className="barcode-text">{p.barcode ?? '—'}</small></td><td><strong className="stock-number">{formatNumber(number(p.stock) - number(p.reserved))}</strong><small className="barcode-text">Mín. {formatNumber(p.min_stock)} {p.unit_of_measure}</small></td><td><span className={`stock-status ${low ? 'low' : 'healthy'}`}><i />{low ? 'Stock bajo' : 'En stock'}</span></td><td>{isAdmin && <div className="row-actions"><button className="row-menu" title="Editar producto" aria-label={`Editar ${p.name}`} onClick={() => onEdit(p)}><Pencil size={14} /></button><button className="row-menu archive-action" title="Archivar producto" aria-label={`Archivar ${p.name}`} onClick={() => onDelete(p.id)}><Archive size={14} /></button></div>}</td></tr>;
+          return <tr key={p.id}><td><div className="product-cell"><div className={`product-thumb thumb-${index % 5}`}><Package size={18} /></div><span><strong>{p.name}</strong><small>{p.supplier ?? 'Sin proveedor'}</small></span></div></td><td><span className="category-chip">{p.category ?? 'Sin categoría'}</span></td><td><strong className="sku-text">{p.sku}</strong><small className="barcode-text">{p.barcode ?? '—'}</small></td><td><strong className="stock-number">{formatNumber(number(p.stock) - number(p.reserved))}</strong><small className="barcode-text">Mín. {formatNumber(p.min_stock)} {p.unit_of_measure}</small></td><td><span className={`stock-status ${low ? 'low' : 'healthy'}`}><i />{low ? 'Stock bajo' : 'En stock'}</span></td><td>{isAdmin && <div className="row-actions"><button className="row-menu row-edit" title="Editar producto" aria-label={`Editar ${p.name}`} onClick={() => onEdit(p)}><Pencil size={13} /><span>Editar</span></button><button className="row-menu archive-action" title="Archivar producto" aria-label={`Archivar ${p.name}`} onClick={() => onDelete(p.id)}><Archive size={14} /></button></div>}</td></tr>;
         })}
         {!filtered.length && <tr><td colSpan={6} className="table-empty">{search ? 'No se encontraron productos.' : 'No hay productos en esta vista.'}</td></tr>}
       </tbody></table></div>
@@ -2916,7 +2928,7 @@ function ProductForm({ initial, categories, suppliers, onSubmit, onCancel }: { i
     <label>SKU <input required name="sku" placeholder="SKU-1006" defaultValue={initial?.sku ?? ''} /></label>
     <label>Nombre del producto <input required name="name" placeholder="Nombre descriptivo" defaultValue={initial?.name ?? ''} /></label>
     <label>Código de barras (opcional) <input name="barcode" placeholder="Escanea la etiqueta del producto" defaultValue={initial?.barcode ?? ''} /><small className="field-help">Si el producto trae código EAN/UPC, escanéalo o escríbelo. Si no tiene, déjalo vacío: el SKU sirve para identificarlo.</small></label>
-    <div className="form-row"><label>Categoría<select name="category_id" defaultValue={initial?.category_id ?? ''}><option value="">Sin categoría</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label><label>Proveedor<select name="supplier_id" defaultValue={initial?.supplier_id ?? ''}><option value="">Sin proveedor</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></label></div>
+    <div className="form-row"><label>Categoría<input name="category_name" list="product-categories" maxLength={120} defaultValue={initial?.category ?? ''} placeholder="Elige o escribe una categoría" /><datalist id="product-categories">{categories.map((category) => <option key={category.id} value={category.name} />)}</datalist><small className="field-help">Si escribes una categoría nueva, se añadirá al catálogo.</small></label><label>Proveedor<select name="supplier_id" defaultValue={initial?.supplier_id ?? ''}><option value="">Sin proveedor</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></label></div>
     <div className="form-row"><label>Unidad <input name="unit_of_measure" defaultValue={initial?.unit_of_measure ?? 'ud'} /></label><label>Stock mínimo <input name="min_stock" type="number" min="0" step="1" defaultValue={initial?.min_stock ?? 0} /></label></div>
     <div className="form-actions"><button type="button" className="button button-secondary" onClick={onCancel}>Cancelar</button><button className="button button-primary">{initial ? <Check size={16} /> : <Plus size={16} />} {initial ? 'Guardar cambios' : 'Crear producto'}</button></div>
   </form>;
