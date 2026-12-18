@@ -521,6 +521,8 @@ tbody tr:last-child td { border-bottom: 0; }
 .form-grid input:focus, .form-grid select:focus { border-color: #85b99a; box-shadow: 0 0 0 2px #eaf5ee; }
 .form-grid input::placeholder { color: #b0b9b4; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.category-create-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.category-create-row .button { height: 35px; padding: 0 10px; white-space: nowrap; }
 .form-actions { margin-top: 6px; padding-top: 14px; display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid #edf1ee; }
 .form-hint { margin: -4px 0 0; color: #87958c; font-size: 10.8px; }
 .field-help { display: block; color: #7d8b82; font-size: 10.8px; font-weight: 400; line-height: 1.45; }

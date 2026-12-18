@@ -551,29 +551,40 @@ function WmsApp({ user, onSignOut, onChangeTheme, onUpdateProfile }: {
     onSignOut();
   };
 
+  const createProductCategory = async (name: string): Promise<CatalogOption | null> => {
+    const normalizedName = name.trim();
+    const existing = categories.find((category) =>
+      category.name.localeCompare(normalizedName, 'es', { sensitivity: 'base' }) === 0
+    );
+    if (existing) return existing;
+    try {
+      const category = await request<CatalogOption>('/categories', {
+        method: 'POST',
+        body: JSON.stringify({ name: normalizedName })
+      });
+      setCategories((current) => current.some((item) => item.id === category.id)
+        ? current
+        : [...current, category].sort((left, right) => left.name.localeCompare(right.name, 'es')));
+      setProductError('');
+      notify('Categoría añadida');
+      return category;
+    } catch (reason) {
+      setProductError(reason instanceof Error ? reason.message : 'No se pudo crear la categoría');
+      return null;
+    }
+  };
+
   const saveProduct = async (event: FormEvent<HTMLFormElement>, product?: Product) => {
     event.preventDefault();
     setProductError('');
     const form = new FormData(event.currentTarget);
     try {
-      const categoryName = String(form.get('category_name') ?? '').trim();
-      const existingCategory = categories.find((category) =>
-        category.name.localeCompare(categoryName, 'es', { sensitivity: 'base' }) === 0
-      );
-      const category = categoryName
-        ? existingCategory ?? await request<CatalogOption>('/categories', {
-          method: 'POST',
-          body: JSON.stringify({ name: categoryName })
-        })
-        : null;
-      if (category && !existingCategory)
-        setCategories((current) => [...current, category].sort((left, right) => left.name.localeCompare(right.name, 'es')));
       await request(product ? `/products/${product.id}` : '/products', {
         method: product ? 'PATCH' : 'POST',
         body: JSON.stringify({
           sku: form.get('sku'), name: form.get('name'), barcode: form.get('barcode') || null,
           unit_of_measure: form.get('unit_of_measure') || 'ud', min_stock: Number(form.get('min_stock') || 0),
-          category_id: category?.id ?? null, supplier_id: form.get('supplier_id') || null
+          category_id: form.get('category_id') || null, supplier_id: form.get('supplier_id') || null
         })
       });
       setModal(null);
@@ -965,7 +976,7 @@ function WmsApp({ user, onSignOut, onChangeTheme, onUpdateProfile }: {
       </main>
       {modal && <Modal wide={modal === 'movement' || modal === 'bulkReceipt'} error={modal === 'movement' || modal === 'bulkReceipt' ? movementError : modal === 'product' || modal === 'editProduct' ? productError : ''} title={modal === 'product' ? 'Añadir producto' : modal === 'editProduct' ? 'Editar producto' : modal === 'employee' ? 'Crear cuenta de empleado' : modal === 'warehouse' ? 'Añadir almacén' : modal === 'bulkReceipt' ? 'Entrada masiva desde CSV' : 'Registrar movimiento'} onClose={() => { setModal(null); setEditingProduct(null); setProductError(''); setMovementDefaults(null); setMovementError(''); }}>
         {(modal === 'product' || modal === 'editProduct')
-          ? <ProductForm initial={editingProduct} categories={categories} suppliers={suppliers} onSubmit={(event) => void saveProduct(event, editingProduct ?? undefined)} onCancel={() => { setModal(null); setEditingProduct(null); setProductError(''); }} />
+          ? <ProductForm initial={editingProduct} categories={categories} suppliers={suppliers} onCreateCategory={createProductCategory} onSubmit={(event) => void saveProduct(event, editingProduct ?? undefined)} onCancel={() => { setModal(null); setEditingProduct(null); setProductError(''); }} />
           : modal === 'employee'
             ? <EmployeeForm onSubmit={saveEmployee} onCancel={() => setModal(null)} />
         : modal === 'warehouse'
@@ -2923,12 +2934,42 @@ function BulkReceiptForm({ products, locations, saving, onSubmit, onCancel }: {
   </form>;
 }
 
-function ProductForm({ initial, categories, suppliers, onSubmit, onCancel }: { initial: Product | null; categories: CatalogOption[]; suppliers: CatalogOption[]; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) {
+function ProductForm({ initial, categories, suppliers, onCreateCategory, onSubmit, onCancel }: { initial: Product | null; categories: CatalogOption[]; suppliers: CatalogOption[]; onCreateCategory: (name: string) => Promise<CatalogOption | null>; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onCancel: () => void }) {
+  const [categoryId, setCategoryId] = useState(initial?.category_id ?? '');
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [creatingCategory, setCreatingCategory] = useState(false);
+  const addCategory = async () => {
+    const name = newCategoryName.trim();
+    if (!name || creatingCategory) return;
+    setCreatingCategory(true);
+    const category = await onCreateCategory(name);
+    setCreatingCategory(false);
+    if (!category) return;
+    setCategoryId(category.id);
+    setAddingCategory(false);
+    setNewCategoryName('');
+  };
   return <form className="form-grid" onSubmit={onSubmit}>
     <label>SKU <input required name="sku" placeholder="SKU-1006" defaultValue={initial?.sku ?? ''} /></label>
     <label>Nombre del producto <input required name="name" placeholder="Nombre descriptivo" defaultValue={initial?.name ?? ''} /></label>
     <label>Código de barras (opcional) <input name="barcode" placeholder="Escanea la etiqueta del producto" defaultValue={initial?.barcode ?? ''} /><small className="field-help">Si el producto trae código EAN/UPC, escanéalo o escríbelo. Si no tiene, déjalo vacío: el SKU sirve para identificarlo.</small></label>
-    <div className="form-row"><label>Categoría<input name="category_name" list="product-categories" maxLength={120} defaultValue={initial?.category ?? ''} placeholder="Elige o escribe una categoría" /><datalist id="product-categories">{categories.map((category) => <option key={category.id} value={category.name} />)}</datalist><small className="field-help">Si escribes una categoría nueva, se añadirá al catálogo.</small></label><label>Proveedor<select name="supplier_id" defaultValue={initial?.supplier_id ?? ''}><option value="">Sin proveedor</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></label></div>
+    <div className="form-row"><label>Categoría<select name="category_id" value={categoryId} onChange={(event) => {
+      if (event.target.value === '__add_category__') {
+        setAddingCategory(true);
+        setNewCategoryName('');
+        return;
+      }
+      setCategoryId(event.target.value);
+    }}><option value="">Sin categoría</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}<option value="__add_category__">+ Añadir categoría nueva…</option></select>
+      {addingCategory && <div className="category-create-row"><input autoFocus minLength={2} maxLength={120} value={newCategoryName} onChange={(event) => setNewCategoryName(event.target.value)} onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          void addCategory();
+        }
+      }} placeholder="Nombre de la categoría" aria-label="Nombre de la categoría nueva" /><button type="button" className="button button-secondary" disabled={newCategoryName.trim().length < 2 || creatingCategory} onClick={() => void addCategory()}>{creatingCategory ? 'Añadiendo…' : 'Añadir'}</button></div>}
+      <small className="field-help">Selecciona una categoría o añade una nueva desde el desplegable.</small>
+    </label><label>Proveedor<select name="supplier_id" defaultValue={initial?.supplier_id ?? ''}><option value="">Sin proveedor</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></label></div>
     <div className="form-row"><label>Unidad <input name="unit_of_measure" defaultValue={initial?.unit_of_measure ?? 'ud'} /></label><label>Stock mínimo <input name="min_stock" type="number" min="0" step="1" defaultValue={initial?.min_stock ?? 0} /></label></div>
     <div className="form-actions"><button type="button" className="button button-secondary" onClick={onCancel}>Cancelar</button><button className="button button-primary">{initial ? <Check size={16} /> : <Plus size={16} />} {initial ? 'Guardar cambios' : 'Crear producto'}</button></div>
   </form>;
